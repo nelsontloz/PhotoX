@@ -6,7 +6,11 @@ import { Face } from '../database/entities';
 import { refreshPersonFaceCount, countLiveFaces } from '../faces/face-count';
 import { findOwnedOr404 } from '../common/asset-ownership';
 import type { ApplyClustersDto } from './dto/apply-clusters.dto';
-import type { PersonDto, PersonListResponse } from '@photox/shared-types';
+import {
+  FACE_CLUSTER_MAX_FACES,
+  type PersonDto,
+  type PersonListResponse,
+} from '@photox/shared-types';
 
 @Injectable()
 export class PersonsService {
@@ -81,7 +85,9 @@ export class PersonsService {
   ): Promise<{ created: number; assigned: number }> {
     const items = [...dto.creates, ...dto.attaches];
     const totalFaces = items.reduce((sum, item) => sum + item.faceIds.length, 0);
-    if (totalFaces > 5000) throw new BadRequestException('Too many faces (max 5000)');
+    if (totalFaces > FACE_CLUSTER_MAX_FACES) {
+      throw new BadRequestException(`Too many faces (max ${FACE_CLUSTER_MAX_FACES})`);
+    }
     for (const item of items) {
       if (item.coverFaceId && !item.faceIds.includes(item.coverFaceId)) {
         throw new BadRequestException('coverFaceId must be one of the item faceIds');

@@ -306,4 +306,39 @@ describe('Face pipeline (integration)', () => {
 
     enqueueSpy.mockRestore();
   });
+
+  it('does not schedule a continuation when a truncated walk assigns nothing', async () => {
+    const userId = randomUUID();
+    const noise = seedClusterFace(randomUUID(), emb512([1, 1]));
+    const getWalk = vi.spyOn(testApp.fake, 'getFacesForCluster').mockResolvedValue({
+      unassigned: [noise],
+      centroids: new Map(),
+      legacyAssetIds: [],
+      legacyCount: 0,
+      truncated: true,
+      deferred: 1,
+      total: 2,
+    });
+    const enqueueSpy = vi.spyOn(testApp.app.get(BullMqService), 'enqueue');
+
+    try {
+      await runClusterJob(userId);
+
+      expect(testApp.fake.applyClustersCalls).toHaveLength(0);
+      // A run that assigned/created nothing must not chain another identical run:
+      // every continuation re-reads the same first cap of unassigned faces.
+      expect(enqueueSpy).not.toHaveBeenCalledWith(
+        'process-faces-cluster',
+        'cluster',
+        expect.anything(),
+        expect.anything(),
+      );
+    } finally {
+      getWalk.mockRestore();
+      enqueueSpy.mockRestore();
+      for (const job of await testApp.getQueue('process-faces-cluster').getDelayed()) {
+        await job.remove();
+      }
+    }
+  });
 });

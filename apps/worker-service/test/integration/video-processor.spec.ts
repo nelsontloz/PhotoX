@@ -70,7 +70,7 @@ describe('VideoProcessor (integration)', () => {
   });
 
   describe('transcode path', () => {
-    it.skipIf(!hasEncoder('libaom-av1'))(
+    it.skipIf(!hasEncoder('libsvtav1'))(
       'transcodes non-h264 video and registers the derivative before marking ready',
       async () => {
         const transcodePath = join(TEST_VIDEO_DIR, 'mjpeg.avi');

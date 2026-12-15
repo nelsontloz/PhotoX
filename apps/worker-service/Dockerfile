@@ -31,23 +31,19 @@ FROM node:24-bookworm-slim AS runtime
 RUN corepack enable
 # ffprobe-static has no linux/arm64 binary and ffmpeg-static's lacks libsvtav1 — use system ffmpeg.
 # Installed before any source COPYs so apt re-runs only when the base image changes, not on code edits.
-RUN if [ "$(uname -m)" = "aarch64" ]; then \
-      apt-get update \
+RUN apt-get update \
       && apt-get install -y --no-install-recommends ffmpeg \
-      && rm -rf /var/lib/apt/lists/*; \
-    fi
+      && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=shared /prod/worker/package.json ./package.json
 COPY --from=shared /prod/worker/node_modules ./node_modules
-# arm64 shims pointing the static-binary paths at system ffmpeg/ffprobe (cheap, no apt).
+# Shims pointing the static-binary paths at system ffmpeg/ffprobe.
 # Before the dist COPY: they only depend on node_modules, so a code edit keeps them cached.
-RUN if [ "$(uname -m)" = "aarch64" ]; then \
-      ffprobe="$(node -p 'require("ffprobe-static").path')" \
+RUN ffprobe="$(node -p 'require("ffprobe-static").path')" \
       && mkdir -p "$(dirname "$ffprobe")" \
       && ln -sf /usr/bin/ffprobe "$ffprobe" \
       && ffmpeg_bin="$(node -p 'require("ffmpeg-static")')" \
-      && ln -sf /usr/bin/ffmpeg "$ffmpeg_bin"; \
-    fi
+      && ln -sf /usr/bin/ffmpeg "$ffmpeg_bin"
 COPY --from=build /app/apps/worker-service/dist ./dist
 ENV NODE_ENV=production
 EXPOSE 3004

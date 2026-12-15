@@ -171,6 +171,7 @@ function makeHardDeleteService(opts: {
   };
   const em = {
     find: vi.fn((entity: { name: string }) => {
+      if (entity.name === 'Asset') return Promise.resolve(assets);
       if (entity.name === 'Face') return Promise.resolve(faces);
       return Promise.resolve([]);
     }),
@@ -212,9 +213,9 @@ describe('AssetsService.hardDelete cover mirror (C4)', () => {
     const face = { id: 'face-1', assetId: 'asset-1', userId: 'u1', personId: 'p1' } as Face;
     const person = { id: 'p1', userId: 'u1', coverFaceId: 'face-1' } as Person;
     const { service, em } = makeHardDeleteService({ faces: [face], person });
-    await (service as unknown as { hardDelete: (ids: string[]) => Promise<unknown> }).hardDelete([
-      'asset-1',
-    ]);
+    await (
+      service as unknown as { hardDelete: (userId: string, ids: string[]) => Promise<unknown> }
+    ).hardDelete('u1', ['asset-1']);
     expect(em.delete).toHaveBeenCalledWith(Face as never, { assetId: In(['asset-1']) });
     expect(em.update).toHaveBeenCalledWith(Person as never, { id: 'p1' }, { coverFaceId: null });
   });
@@ -223,9 +224,9 @@ describe('AssetsService.hardDelete cover mirror (C4)', () => {
     const face = { id: 'face-gone', assetId: 'asset-1', userId: 'u1', personId: 'p1' } as Face;
     const person = { id: 'p1', userId: 'u1', coverFaceId: 'face-kept' } as Person;
     const { service, em } = makeHardDeleteService({ faces: [face], person });
-    await (service as unknown as { hardDelete: (ids: string[]) => Promise<unknown> }).hardDelete([
-      'asset-1',
-    ]);
+    await (
+      service as unknown as { hardDelete: (userId: string, ids: string[]) => Promise<unknown> }
+    ).hardDelete('u1', ['asset-1']);
     const coverNull = (em.update.mock.calls as unknown[][]).some(
       (c) => ((c[2] as { coverFaceId?: unknown } | undefined)?.coverFaceId ?? undefined) === null,
     );
@@ -237,9 +238,9 @@ describe('AssetsService.hardDelete face loading', () => {
   it('selects only id and personId so embeddings are never read', async () => {
     const face = { id: 'face-1', assetId: 'asset-1', userId: 'u1', personId: 'p1' } as Face;
     const { service, em } = makeHardDeleteService({ faces: [face] });
-    await (service as unknown as { hardDelete: (ids: string[]) => Promise<unknown> }).hardDelete([
-      'asset-1',
-    ]);
+    await (
+      service as unknown as { hardDelete: (userId: string, ids: string[]) => Promise<unknown> }
+    ).hardDelete('u1', ['asset-1']);
     expect(em.find).toHaveBeenCalledWith(Face as never, {
       where: { assetId: In(['asset-1']) },
       select: { id: true, personId: true },
@@ -248,19 +249,25 @@ describe('AssetsService.hardDelete face loading', () => {
 
   it('deletes every batch and still refreshes the affected persons', async () => {
     const ids = Array.from({ length: 501 }, (_, i) => `asset-${i + 1}`);
+    const assets = ids.map(
+      (id) => ({ id, userId: 'u1', fileId: `file-${id}`, transcodeFileId: null }) as Asset,
+    );
     const faces = [
       { id: 'face-1', assetId: 'asset-1', userId: 'u1', personId: 'p1' },
       { id: 'face-501', assetId: 'asset-501', userId: 'u1', personId: 'p1' },
     ] as Face[];
     const person = { id: 'p1', userId: 'u1', coverFaceId: 'face-501' } as Person;
-    const { service, em, ops } = makeHardDeleteService({ faces, person });
+    const { service, em, ops } = makeHardDeleteService({ assets, faces, person });
 
-    await (service as unknown as { hardDelete: (ids: string[]) => Promise<unknown> }).hardDelete(
-      ids,
-    );
+    await (
+      service as unknown as { hardDelete: (userId: string, ids: string[]) => Promise<unknown> }
+    ).hardDelete('u1', ids);
 
-    expect(em.find).toHaveBeenCalledTimes(2);
-    for (const [, options] of em.find.mock.calls as unknown as [unknown, { select: unknown }][]) {
+    const faceCalls = (
+      em.find.mock.calls as unknown as [{ name: string }, { select: unknown }][]
+    ).filter(([entity]) => entity.name === 'Face');
+    expect(faceCalls).toHaveLength(2);
+    for (const [, options] of faceCalls) {
       expect(options).toMatchObject({ select: { id: true, personId: true } });
     }
     expect(ops.filter((op) => op.op === 'delete' && op.target === 'Face')).toHaveLength(2);

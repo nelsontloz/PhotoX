@@ -108,7 +108,6 @@ export class BackupMergeService {
       `Backup merge started at ${startedAt} — keep cleanup-orphans paused until merge ` +
         'completes; never run cleanup mid-merge (bytes land after rows, strays would be deleted)',
     );
-    await this.storageIo.ensureStorage();
     const target = await this.statusService.findUser(input.targetEmailOrId);
     if (!target) throw new NotFoundException(`No user for ${input.targetEmailOrId}`);
     if (!isUUID(input.backupUserId)) {
@@ -121,6 +120,9 @@ export class BackupMergeService {
     // so a wiping account gets the specific "deletion is in progress" answer.
     await this.lifecycle.assertNoLiveWipe(backupUserId);
     await this.lifecycle.assertNoLiveWipe(target.id);
+    // S3 work starts only after the DB guards, so a wiping account gets its 409 even when
+    // storage is unreachable (same order as startRestore)
+    await this.storageIo.ensureStorage();
     // A merge consumes a *deleted* account's snapshot. Handing a live account's
     // backup to the target and then deleting the source would strip that account
     // of its only copy, so refuse: the admin can delete the account first.

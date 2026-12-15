@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
 import { UnrecoverableError } from 'bullmq';
 import { loadEnv } from '@photox/shared-config';
-import { FACE_EMBEDDING_DIM } from '@photox/shared-types';
+import { FACE_CLUSTER_MAX_FACES, FACE_EMBEDDING_DIM } from '@photox/shared-types';
 import type {
   Asset,
   AssetListResponse,
@@ -148,9 +148,9 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const PURGE_TIMEOUT_MS = 15 * 60_000;
 // ponytail: keyset walk over GET /worker/faces (id ASC, cursor = last id); 500 matches core's default
 const FACES_PAGE_LIMIT = 500;
-// ponytail: per-run cap on the unassigned set DBSCAN sees. Each run assigns faces, so the next
-// run's first cap-sized unassigned batch is different work; the cluster service chains a continuation.
-const MAX_UNASSIGNED_FACES_PER_RUN = 10_000;
+// per-run cap on the unassigned set DBSCAN sees, aligned with core's one-plan apply limit
+// (a larger batch could never be applied in one call)
+const MAX_UNASSIGNED_FACES_PER_RUN = FACE_CLUSTER_MAX_FACES;
 // face.cluster only re-enqueues LEGACY_REEMBED_PER_RUN assets per run, so this sample is enough
 const LEGACY_ASSET_SAMPLE = 100;
 

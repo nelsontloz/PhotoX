@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -46,7 +47,7 @@ import {
   FaceEmbedderService,
   alignFaceCrop,
 } from '../../../worker-service/src/queue/face.embedder';
-import { runFfmpeg } from '../../../worker-service/src/queue/ffmpeg';
+import { FFMPEG_PATH, runFfmpeg } from '../../../worker-service/src/queue/ffmpeg';
 import { CoreClient } from '../../../worker-service/src/core/core-client.service';
 import { HttpExceptionFilter } from '../../src/common/filters/http-exception.filter';
 import { createValidationPipe } from '../../src/common/validation';
@@ -111,6 +112,17 @@ async function writeVideoFixture(
     path,
   ];
   await runFfmpeg(args, 30_000);
+}
+
+// ponytail: ffmpeg-static's build has no SVT-AV1 (the Dockerfile shims system ffmpeg instead) —
+// same guard as the worker's video-processor spec so a host without it skips instead of failing
+function hasEncoder(name: string): boolean {
+  try {
+    execSync(`"${FFMPEG_PATH}" -encoders 2>/dev/null | grep ${name}`, { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ponytail: same shape a real detection has (box in resized coords + real embedding), but the
@@ -374,44 +386,48 @@ describe('upload e2e pipeline', () => {
     expect(row.transcodeFileId).toBeNull();
   }, 120_000);
 
-  it('transcodes a non-h264 video into a separate immutable derivative', async () => {
-    const fixture = join(storageDir, 'transcode-source.avi');
-    await writeVideoFixture(fixture, { videoCodec: 'mpeg4', withAudio: false });
-    const bytes = await readFile(fixture);
-    const { auth } = await makeUser('e2e-video-transcode@example.com');
+  it.skipIf(!hasEncoder('libsvtav1'))(
+    'transcodes a non-h264 video into a separate immutable derivative',
+    async () => {
+      const fixture = join(storageDir, 'transcode-source.avi');
+      await writeVideoFixture(fixture, { videoCodec: 'mpeg4', withAudio: false });
+      const bytes = await readFile(fixture);
+      const { auth } = await makeUser('e2e-video-transcode@example.com');
 
-    const assetId = await uploadAsset(
-      expressApp,
-      auth,
-      bytes,
-      'transcode-source.avi',
-      'video/x-msvideo',
-    );
-    const uploaded = await assetRepo.findOneOrFail({ where: { id: assetId } });
-    const originalBefore = await fileRepo.findOneOrFail({ where: { id: uploaded.fileId } });
+      const assetId = await uploadAsset(
+        expressApp,
+        auth,
+        bytes,
+        'transcode-source.avi',
+        'video/x-msvideo',
+      );
+      const uploaded = await assetRepo.findOneOrFail({ where: { id: assetId } });
+      const originalBefore = await fileRepo.findOneOrFail({ where: { id: uploaded.fileId } });
 
-    const row = await pollAsset(
-      assetRepo,
-      assetId,
-      (a) => a.transcodeStatus === 'ready' && a.transcodeFileId !== null,
-    );
-    const transcodeId = row.transcodeFileId;
-    if (!transcodeId) throw new Error('transcodeFileId missing after ready');
+      const row = await pollAsset(
+        assetRepo,
+        assetId,
+        (a) => a.transcodeStatus === 'ready' && a.transcodeFileId !== null,
+      );
+      const transcodeId = row.transcodeFileId;
+      if (!transcodeId) throw new Error('transcodeFileId missing after ready');
 
-    const transcode = await fileRepo.findOneOrFail({ where: { id: transcodeId } });
-    expect(transcode.purpose).toBe('transcode');
-    expect(transcode.assetId).toBe(assetId);
-    expect(transcode.mimeType).toBe('video/webm');
-    expect(await storage.exists(transcode.storageKey)).toBe(true);
+      const transcode = await fileRepo.findOneOrFail({ where: { id: transcodeId } });
+      expect(transcode.purpose).toBe('transcode');
+      expect(transcode.assetId).toBe(assetId);
+      expect(transcode.mimeType).toBe('video/webm');
+      expect(await storage.exists(transcode.storageKey)).toBe(true);
 
-    // originals are immutable: same row, same storageKey, same bytes on disk
-    const originalAfter = await fileRepo.findOneOrFail({ where: { id: originalBefore.id } });
-    expect(originalAfter.purpose).toBe('original');
-    expect(originalAfter.storageKey).toBe(originalBefore.storageKey);
-    expect(originalAfter.checksumSha256).toBe(createHash('sha256').update(bytes).digest('hex'));
-    const originalBytes = await readFile(storage.pathFor(originalAfter.storageKey));
-    expect(originalBytes.equals(bytes)).toBe(true);
-  }, 120_000);
+      // originals are immutable: same row, same storageKey, same bytes on disk
+      const originalAfter = await fileRepo.findOneOrFail({ where: { id: originalBefore.id } });
+      expect(originalAfter.purpose).toBe('original');
+      expect(originalAfter.storageKey).toBe(originalBefore.storageKey);
+      expect(originalAfter.checksumSha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+      const originalBytes = await readFile(storage.pathFor(originalAfter.storageKey));
+      expect(originalBytes.equals(bytes)).toBe(true);
+    },
+    120_000,
+  );
 
   it('detects a face with the real ONNX embedder and replaces faces on re-run', async () => {
     const embedder = app.get<FaceEmbedderService>(FaceEmbedderService);

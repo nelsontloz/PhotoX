@@ -1,6 +1,6 @@
 import { UnrecoverableError } from 'bullmq';
 import type { LocalStorageService } from '@photox/shared-config';
-import { FACE_EMBEDDING_DIM } from '@photox/shared-types';
+import { FACE_CLUSTER_MAX_FACES, FACE_EMBEDDING_DIM } from '@photox/shared-types';
 import type {
   Asset,
   DetectedFaceInput,
@@ -255,7 +255,7 @@ export class FakeCoreClient {
   ): Promise<ClusterFaceWalk> {
     this.calls.push({ method: 'getFacesForCluster', args: [userId], binding });
     const minConfidence = opts.minConfidence ?? 0;
-    const cap = opts.cap ?? 10_000;
+    const cap = opts.cap ?? FACE_CLUSTER_MAX_FACES;
     const unassigned: ClusterFace[] = [];
     const centroids = new Map<string, ClusterCentroid>();
     const legacyAssets = new Set<string>();
