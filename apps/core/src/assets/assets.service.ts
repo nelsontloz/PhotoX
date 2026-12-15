@@ -7,7 +7,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource, In } from 'typeorm';
+import { Repository, DataSource, In, type FindOptionsWhere } from 'typeorm';
 import type { SelectQueryBuilder } from 'typeorm';
 import { isUUID } from 'class-validator';
 import { Asset } from '../database/entities';
@@ -469,12 +469,7 @@ export class AssetsService {
   }
 
   async emptyTrash(userId: string): Promise<void> {
-    const assets = await this.repo.find({
-      where: { userId, isTrashed: true },
-      select: { id: true },
-    });
-    if (assets.length === 0) return;
-    await this.hardDelete(assets.map((a) => a.id));
+    await this.hardDelete(userId);
   }
 
   async delete(userId: string, id: string): Promise<void> {
@@ -482,17 +477,29 @@ export class AssetsService {
     if (!asset.isTrashed)
       throw new BadRequestException('Asset must be trashed before permanent deletion');
 
-    await this.hardDelete([id]);
+    await this.hardDelete(userId, [id]);
   }
 
-  private async hardDelete(assetIds: string[]): Promise<void> {
+  private async hardDelete(userId: string, assetIds?: string[]): Promise<void> {
     await this.dataSource.transaction(async (em) => {
+      // Re-read and lock the candidates inside the transaction: a restore that lands after the
+      // caller's pre-check/read makes `isTrashed` false and must keep the row out of the delete.
+      const where: FindOptionsWhere<Asset> = { userId, isTrashed: true };
+      if (assetIds !== undefined) where.id = In(assetIds);
+      const locked = await em.find(Asset, {
+        where,
+        select: { id: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const ids = locked.map((row) => row.id);
+      if (ids.length === 0) return;
+
       // C4: collect deleted face ids, null matching person covers, and refresh live counts
       // inside the same txn so hard-deleted assets can't leave dangling coverFaceUrl thumbs.
       const existingFaces: Pick<Face, 'id' | 'personId'>[] = [];
       // bounded batches: one giant IN (...) list would exceed Postgres's 65,535 bind parameters
-      for (let i = 0; i < assetIds.length; i += 500) {
-        const batch = assetIds.slice(i, i + 500);
+      for (let i = 0; i < ids.length; i += 500) {
+        const batch = ids.slice(i, i + 500);
         // select only the cleanup keys: loading every 512-float embedding is hundreds of MB
         existingFaces.push(
           ...(await em.find(Face, {

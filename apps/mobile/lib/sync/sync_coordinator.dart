@@ -648,15 +648,16 @@ class SyncCoordinator {
   }
 
   DateTime? _newestTimestamp(List<AssetCandidate> candidates) {
+    // The scan window filters on platform update time, so only modifiedAt is
+    // comparable with the watermark. takenAt can be arbitrarily far in the
+    // future (wrong camera clock / edited date) and must not stall discovery.
+    final now = clock();
     DateTime? newest;
     for (final candidate in candidates) {
-      for (final value in <DateTime?>[
-        candidate.modifiedAt,
-        candidate.takenAt,
-      ]) {
-        if (value == null) continue;
-        if (newest == null || value.isAfter(newest)) newest = value;
-      }
+      final modifiedAt = candidate.modifiedAt;
+      if (modifiedAt == null) continue;
+      final clamped = modifiedAt.isAfter(now) ? now : modifiedAt;
+      if (newest == null || clamped.isAfter(newest)) newest = clamped;
     }
     return newest;
   }

@@ -456,6 +456,36 @@ void main() {
     );
   });
 
+  test(
+    'a future takenAt does not stop later photos from being discovered',
+    () async {
+      final modified = DateTime.utc(2026, 10, 19, 10);
+      final futureTaken = DateTime.utc(
+        now.year + 4,
+        now.month,
+        now.day,
+        now.hour,
+      );
+      await seed('future-date', takenAt: futureTaken, modifiedAt: modified);
+
+      await makeCoordinator().run();
+
+      // The platform query filters on update time, not EXIF/create time: a
+      // future-dated photo must not push the update watermark past "now".
+      expect(
+        await queue.getMeta(SyncCoordinator.scanWatermarkKey),
+        modified.toIso8601String(),
+      );
+
+      final laterModified = DateTime.utc(2026, 10, 19, 11);
+      await seed('later', takenAt: laterModified, modifiedAt: laterModified);
+      final second = await makeCoordinator().run();
+
+      expect(second.enqueued, 1);
+      expect(second.uploaded, 1);
+    },
+  );
+
   test('honours the upload budget without losing queued work', () async {
     await seed('budget-a');
     await seed('budget-b');

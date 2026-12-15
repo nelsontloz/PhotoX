@@ -296,6 +296,10 @@ export interface AdminLibraryStatsResponse {
 // detector output, DTO validation, cluster filters, and the HNSW index cast all reference this
 export const FACE_EMBEDDING_DIM = 512;
 
+// Max faces one cluster plan may carry: core's applyClusters rejects larger plans and the
+// worker's cluster walk stops collecting unassigned faces at the same cap so a plan always fits
+export const FACE_CLUSTER_MAX_FACES = 5000;
+
 // SigLIP2-B/16 image embeddings — entity transformer, index cast and query code share this
 export const SEARCH_EMBEDDING_DIM = 768;
 

@@ -287,7 +287,8 @@ export class FaceClusterService {
       for (const face of facesInCluster) addToCentroid(personCentroids, personId, face.embedding);
     }
 
-    if (creates.length === 0 && attaches.length === 0) {
+    const hasPlan = creates.length > 0 || attaches.length > 0;
+    if (!hasPlan) {
       this.logger.log(`No cluster plan for user=${userId}, nothing to apply`);
     } else {
       const result = await this.core.applyClusters(userId, { creates, attaches }, binding);
@@ -299,11 +300,14 @@ export class FaceClusterService {
       );
     }
 
-    await this.enqueueContinuation(userId, binding, walk);
+    // Only a run that assigned/created faces may chain a follow-up: a capped batch of pure noise
+    // would otherwise re-read the same first cap and re-run the same DBSCAN every 2 seconds.
+    if (hasPlan) await this.enqueueContinuation(userId, binding, walk);
   }
 
-  // ponytail: the per-run cap defers work instead of failing — each run assigns faces, so the next
-  // run's first cap-sized unassigned batch is new work. A run-tagged id keeps BullMQ from deduping.
+  // ponytail: the per-run cap defers work instead of failing; a run-tagged id keeps BullMQ from
+  // deduping the follow-up. Ceiling: a noise-only capped prefix stops the chain until another
+  // trigger runs (manual cluster or new faces). Upgrade: carry a face-id cursor across runs.
   private async enqueueContinuation(
     userId: string,
     binding: { sig?: string } | undefined,
