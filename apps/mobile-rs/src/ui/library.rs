@@ -663,8 +663,10 @@ fn draw_tile(
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let key = item.key();
     let selected = view.library.selected.contains(&key);
+    let wanted = (size * ui.ctx().pixels_per_point()).ceil() as u32;
+    let thumb_size = (wanted.div_ceil(128) * 128).clamp(256, 768);
     let thumb_key = if let Some(device) = &item.device {
-        device_thumb_key(&device.local_id, 128)
+        device_thumb_key(&device.local_id, thumb_size)
     } else if let Some(server) = &item.server {
         match &server.thumbnail_file_id {
             Some(file_id) => server_thumb_key(file_id),
@@ -678,7 +680,7 @@ fn draw_tile(
         let request = if let Some(device) = &item.device {
             Some(ThumbRequest::Device {
                 local_id: device.local_id.clone(),
-                size: 128,
+                size: thumb_size,
             })
         } else {
             item.server

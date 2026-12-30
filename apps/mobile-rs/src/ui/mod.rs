@@ -5,7 +5,7 @@ pub mod shell;
 pub mod theme;
 pub mod viewer;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use eframe::egui;
 
@@ -53,6 +53,7 @@ pub struct UiState {
     pub new_album_hidden: bool,
     pub creating_album: bool,
     pub textures: HashMap<String, egui::TextureHandle>,
+    pub texture_order: VecDeque<String>,
     pub viewer: ViewerUi,
     pub pending_tab: Option<crate::model::Tab>,
     pub last_scroll_pixels: f32,
@@ -75,6 +76,7 @@ impl Default for UiState {
             new_album_hidden: true,
             creating_album: false,
             textures: HashMap::new(),
+            texture_order: VecDeque::new(),
             viewer: ViewerUi::default(),
             pending_tab: None,
             last_scroll_pixels: 0.0,
@@ -99,6 +101,7 @@ pub fn render(ui: &mut egui::Ui, view: &AppView, state: &mut UiState) -> Vec<Act
         state.login.local_error = None;
         state.server_edit_open = false;
         state.textures.clear();
+        state.texture_order.clear();
         state.sign_out_confirm = false;
         state.selection_mode = false;
         state.search_open = false;
@@ -325,10 +328,16 @@ pub fn texture_for<'a>(
         let size = [rgba.width() as usize, rgba.height() as usize];
         let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
         let texture = ctx.load_texture(key.to_string(), color_image, egui::TextureOptions::LINEAR);
-        if state.textures.len() > 256 {
-            state.textures.clear();
-        }
         state.textures.insert(key.to_string(), texture);
+        state.texture_order.push_back(key.to_string());
+        while state.textures.len() > 48 {
+            let Some(old) = state.texture_order.pop_front() else {
+                break;
+            };
+            if old != key {
+                state.textures.remove(&old);
+            }
+        }
     }
     state.textures.get(key)
 }

@@ -495,7 +495,7 @@ public final class AndroidHelpers {
         } catch (Throwable ignored) {
         }
         if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) {
-            int poster = Math.min(maxDim, 1024);
+            int poster = Math.min(maxDim, 1280);
             return context.getContentResolver()
                     .loadThumbnail(uri, new Size(poster, poster), null);
         }
@@ -560,7 +560,7 @@ public final class AndroidHelpers {
             try {
                 if (videoView == null) {
                     videoView = new VideoView(activity);
-                    videoView.setZOrderMediaOverlay(true);
+                    videoView.setZOrderOnTop(true);
                     activity.addContentView(
                             videoView, new FrameLayout.LayoutParams(1, 1));
                 }
