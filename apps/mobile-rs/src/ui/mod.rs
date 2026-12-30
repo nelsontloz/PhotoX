@@ -5,11 +5,22 @@ pub mod shell;
 pub mod theme;
 pub mod viewer;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::model::{Action, AppView, Route, Tab};
+use crate::model::{
+    Action, AppView, DecodedImage, GalleryFilter, GalleryLayout, GalleryLayoutKey, LruKeys, Route,
+    THUMB_CACHE_CAP, Tab,
+};
+
+pub const TEXTURE_CACHE_CAP: usize = THUMB_CACHE_CAP;
+
+pub struct GalleryLayoutCache {
+    pub key: GalleryLayoutKey,
+    pub layout: Arc<GalleryLayout>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LibraryFilter {
@@ -18,6 +29,17 @@ pub enum LibraryFilter {
     Photos,
     Videos,
     NotBackedUp,
+}
+
+impl From<LibraryFilter> for GalleryFilter {
+    fn from(filter: LibraryFilter) -> Self {
+        match filter {
+            LibraryFilter::All => GalleryFilter::All,
+            LibraryFilter::Photos => GalleryFilter::Photos,
+            LibraryFilter::Videos => GalleryFilter::Videos,
+            LibraryFilter::NotBackedUp => GalleryFilter::NotBackedUp,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -53,7 +75,8 @@ pub struct UiState {
     pub new_album_hidden: bool,
     pub creating_album: bool,
     pub textures: HashMap<String, egui::TextureHandle>,
-    pub texture_order: VecDeque<String>,
+    pub texture_order: LruKeys,
+    pub gallery_layout: Option<GalleryLayoutCache>,
     pub viewer: ViewerUi,
     pub pending_tab: Option<crate::model::Tab>,
     pub last_scroll_pixels: f32,
@@ -76,7 +99,8 @@ impl Default for UiState {
             new_album_hidden: true,
             creating_album: false,
             textures: HashMap::new(),
-            texture_order: VecDeque::new(),
+            texture_order: LruKeys::default(),
+            gallery_layout: None,
             viewer: ViewerUi::default(),
             pending_tab: None,
             last_scroll_pixels: 0.0,
@@ -102,6 +126,7 @@ pub fn render(ui: &mut egui::Ui, view: &AppView, state: &mut UiState) -> Vec<Act
         state.server_edit_open = false;
         state.textures.clear();
         state.texture_order.clear();
+        state.gallery_layout = None;
         state.sign_out_confirm = false;
         state.selection_mode = false;
         state.search_open = false;
@@ -122,7 +147,7 @@ pub fn render(ui: &mut egui::Ui, view: &AppView, state: &mut UiState) -> Vec<Act
             crate::platform::set_video_surface_rect(None);
         }
         if let Some(key) = state.viewer.preview_key.take() {
-            state.textures.remove(&key);
+            remove_texture(state, &key);
         }
         state.viewer = ViewerUi::default();
     }
@@ -320,26 +345,58 @@ pub fn texture_for<'a>(
     ctx: &egui::Context,
     state: &'a mut UiState,
     key: &str,
-    bytes: &[u8],
+    image: &DecodedImage,
 ) -> Option<&'a egui::TextureHandle> {
     if !state.textures.contains_key(key) {
-        let image = image::load_from_memory(bytes).ok()?;
-        let rgba = image.to_rgba8();
-        let size = [rgba.width() as usize, rgba.height() as usize];
-        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+        let size = [image.width, image.height];
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &image.pixels);
         let texture = ctx.load_texture(key.to_string(), color_image, egui::TextureOptions::LINEAR);
         state.textures.insert(key.to_string(), texture);
-        state.texture_order.push_back(key.to_string());
-        while state.textures.len() > 48 {
-            let Some(old) = state.texture_order.pop_front() else {
+        state.texture_order.touch(key);
+        while state.textures.len() > TEXTURE_CACHE_CAP {
+            let Some(old) = state.texture_order.pop_oldest() else {
                 break;
             };
-            if old != key {
-                state.textures.remove(&old);
-            }
+            state.textures.remove(&old);
         }
+    } else {
+        state.texture_order.touch(key);
     }
     state.textures.get(key)
+}
+
+pub fn texture_lookup(state: &mut UiState, key: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+    if !state.textures.contains_key(key) {
+        return None;
+    }
+    state.texture_order.touch(key);
+    let texture = state.textures.get(key)?;
+    Some((texture.id(), texture.resolution_vec2()))
+}
+
+pub fn remove_texture(state: &mut UiState, key: &str) {
+    state.textures.remove(key);
+    state.texture_order.remove(key);
+}
+
+impl UiState {
+    pub fn gallery_layout(
+        &mut self,
+        key: GalleryLayoutKey,
+        build: impl FnOnce() -> GalleryLayout,
+    ) -> Arc<GalleryLayout> {
+        if let Some(cache) = &self.gallery_layout
+            && cache.key == key
+        {
+            return cache.layout.clone();
+        }
+        let layout = Arc::new(build());
+        self.gallery_layout = Some(GalleryLayoutCache {
+            key,
+            layout: layout.clone(),
+        });
+        layout
+    }
 }
 
 pub fn back_button(ui: &mut egui::Ui, actions: &mut Vec<Action>) {

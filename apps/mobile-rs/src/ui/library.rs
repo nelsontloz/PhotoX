@@ -1,17 +1,17 @@
-use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
+use chrono::Local;
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 
 use crate::model::{
-    Action, AppView, BackupStatus, LibraryItem, MediaFilter, PhotoPermission, Provenance,
-    ThumbRequest, ThumbState, device_thumb_key, resolve_backup_status, server_thumb_key,
+    Action, AppView, BackupStatus, GALLERY_GAP, GALLERY_MAX_THUMB_REQUESTS_PER_FRAME,
+    GALLERY_OVERSCAN_ROWS, GalleryFilter, GalleryLayoutKey, GalleryRowKind, GalleryTile,
+    LibraryItem, MediaFilter, PhotoPermission, ThumbState, build_gallery_layout,
+    resolve_backup_status, thumb_size_for_tile,
 };
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{self, BannerTone, format_count};
-use crate::ui::{LibraryFilter, UiState, texture_for};
-
-const GRID_GAP: f32 = 6.0;
+use crate::ui::{LibraryFilter, UiState, texture_for, texture_lookup};
 
 pub fn library_top_bar(
     ui: &mut Ui,
@@ -33,8 +33,8 @@ pub fn library_top_bar(
         .title
         .clone()
         .unwrap_or_else(|| "All photos".to_string());
-    let photos = library.items.iter().filter(|item| !item.is_video()).count();
-    let videos = library.items.iter().filter(|item| item.is_video()).count();
+    let photos = library.photo_count;
+    let videos = library.video_count;
     let more = if library.has_more_device || library.has_more_server {
         "+"
     } else {
@@ -237,16 +237,6 @@ fn album_pill(ui: &mut Ui, title: &str, subtitle: &str, width: f32) -> egui::Res
 
 pub fn library_screen(ui: &mut Ui, view: &AppView, state: &mut UiState, actions: &mut Vec<Action>) {
     let library = &view.library;
-    let filter = state.library_filter;
-    let query = state.search_query.trim().to_lowercase();
-    let filtered: Vec<&LibraryItem> = library
-        .items
-        .iter()
-        .filter(|item| {
-            matches_filter(item, filter)
-                && (query.is_empty() || item.title().to_lowercase().contains(&query))
-        })
-        .collect();
     let more = library.has_more_device || library.has_more_server;
 
     egui::Frame::new()
@@ -260,7 +250,10 @@ pub fn library_screen(ui: &mut Ui, view: &AppView, state: &mut UiState, actions:
             let scroll = egui::ScrollArea::vertical()
                 .id_salt("photox-library")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_viewport(ui, |ui, viewport| {
+                    let origin_y = ui.max_rect().top();
+                    let content_left = ui.max_rect().left();
+                    let content_width = ui.max_rect().width();
                     ui.add_space(8.0);
                     draw_notices(ui, view, state, actions);
                     draw_sync_card(ui, view);
@@ -270,53 +263,123 @@ pub fn library_screen(ui: &mut Ui, view: &AppView, state: &mut UiState, actions:
                         draw_empty_library(ui, view, actions);
                         return;
                     }
-                    if filtered.is_empty() {
-                        draw_no_matches(ui, state);
-                        return;
-                    }
-
                     let cols = state.grid_columns.clamp(2, 3);
-                    let tile = ((ui.available_width() - GRID_GAP * (cols as f32 - 1.0))
+                    let tile = ((ui.available_width() - GALLERY_GAP * (cols as f32 - 1.0))
                         / cols as f32)
                         .floor()
                         .max(72.0);
-                    let mut index = 0usize;
-                    while index < filtered.len() {
-                        let key = day_key(filtered[index].date());
-                        let start = index;
-                        while index < filtered.len() && day_key(filtered[index].date()) == key {
-                            index += 1;
-                        }
-                        let (label, subtitle) = day_labels(key);
-                        draw_day_header(ui, &label, &subtitle, state);
-                        ui.add_space(4.0);
-                        for chunk in filtered[start..index].chunks(cols) {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = GRID_GAP;
-                                for item in chunk {
-                                    draw_tile(ui, view, state, item, tile, actions);
+                    let today = Local::now().date_naive();
+                    let thumb_size = thumb_size_for_tile(tile, ui.ctx().pixels_per_point());
+                    let filter: GalleryFilter = state.library_filter.into();
+                    let query = state.search_query.clone();
+                    let key = GalleryLayoutKey::new(
+                        library.generation,
+                        filter,
+                        &query,
+                        cols,
+                        tile,
+                        thumb_size,
+                        today,
+                    );
+                    let layout = state.gallery_layout(key, || {
+                        build_gallery_layout(
+                            &library.items,
+                            filter,
+                            &query,
+                            cols,
+                            tile,
+                            thumb_size,
+                            today,
+                        )
+                    });
+                    if layout.tiles.is_empty() {
+                        draw_no_matches(ui, state);
+                        return;
+                    }
+                    let prefix_height = ui.cursor().top() - origin_y;
+                    let rows_top = origin_y + prefix_height;
+                    let footer_height = if more { 56.0 } else { 0.0 };
+                    let total_height = prefix_height + layout.total_height + footer_height + 88.0;
+
+                    let range = layout.visible_rows(
+                        viewport.min.y - prefix_height,
+                        viewport.max.y - prefix_height,
+                        GALLERY_OVERSCAN_ROWS,
+                    );
+                    let mut thumb_budget = GALLERY_MAX_THUMB_REQUESTS_PER_FRAME;
+                    for row_index in range {
+                        let row = &layout.rows[row_index];
+                        let rect = Rect::from_min_size(
+                            pos2(content_left, rows_top + row.top),
+                            vec2(content_width, row.height),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .id_salt(("gallery-row", row_index)),
+                            |ui| match &row.kind {
+                                GalleryRowKind::DayHeader { label, subtitle } => {
+                                    draw_day_header(ui, label, subtitle, state);
                                 }
-                            });
-                            ui.add_space(GRID_GAP);
-                        }
-                        ui.add_space(10.0);
+                                GalleryRowKind::Tiles {
+                                    tile_start,
+                                    tile_count,
+                                } => {
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Min),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = GALLERY_GAP;
+                                            for tile in &layout.tiles
+                                                [*tile_start..*tile_start + *tile_count]
+                                            {
+                                                let item = &library.items[tile.item_index];
+                                                draw_tile(
+                                                    ui,
+                                                    view,
+                                                    state,
+                                                    item,
+                                                    tile,
+                                                    layout.tile_size,
+                                                    &mut thumb_budget,
+                                                    actions,
+                                                );
+                                            }
+                                        },
+                                    );
+                                }
+                            },
+                        );
                     }
 
                     if more {
-                        ui.vertical_centered(|ui| {
-                            if library.loading_more {
-                                ui.spinner();
-                                ui.label(
-                                    egui::RichText::new("Loading more…")
-                                        .size(11.0)
-                                        .color(theme::ON_SURFACE_VARIANT),
-                                );
-                            } else if theme::secondary_button(ui, "Load more").clicked() {
-                                actions.push(Action::LoadMoreLibrary);
-                            }
-                        });
+                        let footer_rect = Rect::from_min_size(
+                            pos2(content_left, rows_top + layout.total_height),
+                            vec2(content_width, footer_height),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(footer_rect)
+                                .id_salt("gallery-more"),
+                            |ui| {
+                                ui.vertical_centered(|ui| {
+                                    if library.loading_more {
+                                        ui.spinner();
+                                        ui.label(
+                                            egui::RichText::new("Loading more…")
+                                                .size(11.0)
+                                                .color(theme::ON_SURFACE_VARIANT),
+                                        );
+                                    } else if theme::secondary_button(ui, "Load more").clicked() {
+                                        actions.push(Action::LoadMoreLibrary);
+                                    }
+                                });
+                            },
+                        );
                     }
-                    ui.add_space(88.0);
+                    let used = ui.cursor().top() - origin_y;
+                    if total_height > used {
+                        ui.allocate_space(vec2(0.0, total_height - used));
+                    }
                 });
             if more
                 && !library.loading_more
@@ -328,15 +391,6 @@ pub fn library_screen(ui: &mut Ui, view: &AppView, state: &mut UiState, actions:
         });
 
     draw_fab(ui, view, actions);
-}
-
-fn matches_filter(item: &LibraryItem, filter: LibraryFilter) -> bool {
-    match filter {
-        LibraryFilter::All => true,
-        LibraryFilter::Photos => !item.is_video(),
-        LibraryFilter::Videos => item.is_video(),
-        LibraryFilter::NotBackedUp => item.provenance == Provenance::DeviceOnly,
-    }
 }
 
 fn draw_notices(ui: &mut Ui, view: &AppView, state: &mut UiState, actions: &mut Vec<Action>) {
@@ -624,87 +678,42 @@ fn draw_day_header(ui: &mut Ui, label: &str, subtitle: &str, state: &mut UiState
     });
 }
 
-fn day_key(date: Option<DateTime<Utc>>) -> Option<NaiveDate> {
-    date.map(|d| d.with_timezone(&Local).date_naive())
-}
-
-fn day_labels(key: Option<NaiveDate>) -> (String, String) {
-    let Some(day) = key else {
-        return ("Undated".to_string(), "No date".to_string());
-    };
-    let today = Local::now().date_naive();
-    let yesterday = today.pred_opt().unwrap_or(today);
-    let month = crate::model::MONTH_ABBREVIATIONS
-        .get(day.month0() as usize)
-        .copied()
-        .unwrap_or("Jan");
-    let label = if day == today {
-        "Today".to_string()
-    } else if day == yesterday {
-        "Yesterday".to_string()
-    } else if day.year() == today.year() {
-        format!("{} {}", month, day.day())
-    } else {
-        format!("{} {}, {}", month, day.day(), day.year())
-    };
-    let weekday = day.format("%A");
-    let subtitle = format!("{}, {} {}", weekday, month, day.day());
-    (label, subtitle)
-}
-
+#[allow(clippy::too_many_arguments)]
 fn draw_tile(
     ui: &mut Ui,
     view: &AppView,
     state: &mut UiState,
     item: &LibraryItem,
+    tile: &GalleryTile,
     size: f32,
+    thumb_budget: &mut usize,
     actions: &mut Vec<Action>,
 ) {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let key = item.key();
-    let selected = view.library.selected.contains(&key);
-    let wanted = (size * ui.ctx().pixels_per_point()).ceil() as u32;
-    let thumb_size = (wanted.div_ceil(128) * 128).clamp(256, 768);
-    let thumb_key = if let Some(device) = &item.device {
-        device_thumb_key(&device.local_id, thumb_size)
-    } else if let Some(server) = &item.server {
-        match &server.thumbnail_file_id {
-            Some(file_id) => server_thumb_key(file_id),
-            None => String::new(),
-        }
-    } else {
-        String::new()
-    };
-
-    if !thumb_key.is_empty() && !view.thumbs.contains_key(&thumb_key) {
-        let request = if let Some(device) = &item.device {
-            Some(ThumbRequest::Device {
-                local_id: device.local_id.clone(),
-                size: thumb_size,
-            })
-        } else {
-            item.server
-                .as_ref()
-                .and_then(|s| s.thumbnail_file_id.clone())
-                .map(|file_id| ThumbRequest::Server { file_id })
-        };
-        if let Some(request) = request {
-            actions.push(Action::RequestThumb {
-                key: thumb_key.clone(),
-                request,
-            });
-        }
-    }
-
-    let image = if thumb_key.is_empty() {
+    let selected = view.library.selected.contains(&tile.key);
+    let thumb_state = view.thumbs.get(&tile.thumb_key);
+    let image = if tile.thumb_key.is_empty() {
         None
+    } else if let Some(existing) = texture_lookup(state, &tile.thumb_key) {
+        Some(existing)
+    } else if let Some(ThumbState::Ready(decoded)) = thumb_state {
+        texture_for(ui.ctx(), state, &tile.thumb_key, decoded)
+            .map(|texture| (texture.id(), texture.resolution_vec2()))
     } else {
-        match view.thumbs.get(&thumb_key) {
-            Some(ThumbState::Ready(bytes)) => texture_for(ui.ctx(), state, &thumb_key, bytes)
-                .map(|texture| (texture.id(), texture.resolution_vec2())),
-            _ => None,
-        }
+        None
     };
+    if image.is_none()
+        && !tile.thumb_key.is_empty()
+        && thumb_state.is_none()
+        && *thumb_budget > 0
+        && let Some(request) = tile.thumb_request.clone()
+    {
+        actions.push(Action::RequestThumb {
+            key: tile.thumb_key.clone(),
+            request,
+        });
+        *thumb_budget -= 1;
+    }
 
     let painter = ui.painter();
     painter.rect_filled(rect, 12.0, theme::CARD);
@@ -715,12 +724,12 @@ fn draw_tile(
             .corner_radius(12.0)
             .paint_at(ui, rect);
     } else {
-        let placeholder = match view.thumbs.get(&thumb_key) {
+        let placeholder = match thumb_state {
             Some(ThumbState::Failed) => Icon::Alert,
             Some(ThumbState::Loading) => Icon::Photo,
             Some(ThumbState::Ready(_)) => Icon::Photo,
             None => {
-                if item.is_video() {
+                if tile.is_video {
                     Icon::Video
                 } else {
                     Icon::Photo
@@ -734,7 +743,7 @@ fn draw_tile(
             theme::OUTLINE_VARIANT,
             1.8,
         );
-        if matches!(view.thumbs.get(&thumb_key), Some(ThumbState::Loading)) {
+        if matches!(thumb_state, Some(ThumbState::Loading)) {
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -750,7 +759,7 @@ fn draw_tile(
         painter.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(0, 0, 0, 110));
     }
 
-    if item.device.is_some() && item.is_video() {
+    if tile.is_device && tile.is_video {
         let pill = Rect::from_min_size(
             pos2(rect.left() + 6.0, rect.bottom() - 24.0),
             vec2(24.0, 18.0),
@@ -767,7 +776,7 @@ fn draw_tile(
 
     draw_tile_mark(painter, rect, view, item);
 
-    if state.selection_mode && item.device.is_some() {
+    if state.selection_mode && tile.is_device {
         let center = pos2(rect.right() - 14.0, rect.top() + 14.0);
         if selected {
             painter.circle_filled(center, 10.0, theme::PRIMARY_CONTAINER);
@@ -792,18 +801,28 @@ fn draw_tile(
         );
     }
 
-    let label = format!("{}, {}", item.title(), tile_mark_label(view, item));
+    let label = format!("{}, {}", tile.title, tile_mark_label(view, item));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    let response = response.on_hover_text(item.title());
+    let response = if ui.input(|i| !i.any_touches()) {
+        response.on_hover_text(&tile.title)
+    } else {
+        response
+    };
     if response.clicked() {
-        if state.selection_mode && item.device.is_some() {
-            actions.push(Action::ToggleSelect { local_id: key });
+        if state.selection_mode && tile.is_device {
+            actions.push(Action::ToggleSelect {
+                local_id: tile.key.clone(),
+            });
         } else {
-            actions.push(Action::OpenViewer { key });
+            actions.push(Action::OpenViewer {
+                key: tile.key.clone(),
+            });
         }
-    } else if (response.secondary_clicked() || response.long_touched()) && item.device.is_some() {
+    } else if (response.secondary_clicked() || response.long_touched()) && tile.is_device {
         state.selection_mode = true;
-        actions.push(Action::ToggleSelect { local_id: key });
+        actions.push(Action::ToggleSelect {
+            local_id: tile.key.clone(),
+        });
     }
 }
 

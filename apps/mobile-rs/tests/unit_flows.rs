@@ -12,7 +12,7 @@ use photox_mobile::app::{App, AppDeps};
 use photox_mobile::infra::store::Store;
 use photox_mobile::model::{
     Action, AppSettings, AssetCandidate, AuthTokens, AuthUser, MediaFolder, MediaKind,
-    PlatformHints, Provenance, Route, ServerAlbum, Tab, UploadState,
+    PlatformHints, Provenance, Route, ServerAlbum, Tab, ThumbRequest, ThumbState, UploadState,
 };
 use photox_mobile::ports::{Clock, TokenStore};
 use photox_mobile::testkit::{
@@ -728,6 +728,89 @@ async fn pause_wifi_and_filters_in_settings() {
     assert_eq!(app.view().settings.api_base_url, "http://localhost:3000");
     app.apply_action(Action::SetServerUrl("https://photos.example/".into()));
     assert_eq!(app.view().settings.api_base_url, "https://photos.example");
+}
+
+#[tokio::test]
+async fn app_view_library_cache_invalidation() {
+    let fixture = Fixture::new();
+    fixture.add_asset("cache-photo", 1024, None);
+    let app = fixture.test_app();
+    app.bootstrap().await;
+    app.apply_action(Action::SignIn {
+        email: "user@photox.test".into(),
+        password: "password123".into(),
+        server_url: "http://localhost:3000".into(),
+    });
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let view = app.view();
+            view.signed_in
+                && !view.library.loading
+                && view
+                    .library
+                    .items
+                    .iter()
+                    .any(|item| item.key() == "cache-photo")
+        })
+        .await
+    );
+    let first = app.view();
+    let generation = first.library.generation;
+    assert!(generation > 0);
+    let second = app.view();
+    assert!(Arc::ptr_eq(&first.library.items, &second.library.items));
+    assert_eq!(second.library.generation, generation);
+
+    // Thumbnail arrivals repaint and expose the new thumb, but must not
+    // rebuild the library items snapshot.
+    let revision = app.revision();
+    let thumb_key = "dev:cache-photo:256".to_string();
+    app.apply_action(Action::RequestThumb {
+        key: thumb_key.clone(),
+        request: ThumbRequest::Device {
+            local_id: "cache-photo".into(),
+            size: 256,
+        },
+    });
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let view = app.view();
+            matches!(
+                view.thumbs.get(&thumb_key),
+                Some(ThumbState::Failed | ThumbState::Ready(_))
+            )
+        })
+        .await
+    );
+    assert_ne!(app.revision(), revision);
+    let after_thumb = app.view();
+    assert_eq!(after_thumb.library.generation, generation);
+    assert!(Arc::ptr_eq(
+        &first.library.items,
+        &after_thumb.library.items
+    ));
+
+    // Selection is cheap: fresh selected set, same cached items.
+    app.apply_action(Action::ToggleSelect {
+        local_id: "cache-photo".into(),
+    });
+    let selected = app.view();
+    assert!(selected.library.selected.contains("cache-photo"));
+    assert_eq!(selected.library.generation, generation);
+    assert!(Arc::ptr_eq(&first.library.items, &selected.library.items));
+
+    // Reloading the library invalidates the item snapshot.
+    app.apply_action(Action::RefreshLibrary);
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let view = app.view();
+            !view.library.loading && !view.library.items.is_empty()
+        })
+        .await
+    );
+    let reloaded = app.view();
+    assert_ne!(reloaded.library.generation, generation);
+    assert!(!Arc::ptr_eq(&first.library.items, &reloaded.library.items));
 }
 
 #[test]

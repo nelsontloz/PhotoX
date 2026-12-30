@@ -8,7 +8,7 @@ pub mod uploader;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -18,9 +18,10 @@ use tokio::runtime::Handle;
 use crate::infra::store::Store;
 use crate::model::{
     Action, AlbumsView, AppSettings, AppView, AssetCandidate, FolderAlbumSheetView, LibraryItem,
-    LibraryView, MediaFilter, PhotoPermission, PlatformHints, QueueStats, Route, ServerAlbum,
-    ServerAsset, SyncReport, Tab, ThumbState, TransferProgress, ViewerItem, ViewerView,
-    device_thumb_key, merge_library_items, queue_stats_in, resolve_backup_status, server_thumb_key,
+    LibraryView, LruKeys, MediaFilter, PhotoPermission, PlatformHints, QueueStats, Route,
+    ServerAlbum, ServerAsset, SyncReport, Tab, ThumbState, TransferProgress, ViewerItem,
+    ViewerView, device_thumb_key, merge_library_items, queue_stats_in, resolve_backup_status,
+    server_thumb_key,
 };
 use crate::ports::{
     Api, BackgroundScheduler, Clock, MediaLibrary, NetworkStatus, PlayerApi, TokenStore, Wakelock,
@@ -73,6 +74,7 @@ pub(crate) struct AppState {
     pub permission: PhotoPermission,
     pub last_report: Option<SyncReport>,
     pub library: LibraryState,
+    pub library_revision: u64,
     pub albums: AlbumsView,
     pub albums_loaded: bool,
     pub viewer: Option<ViewerView>,
@@ -80,6 +82,8 @@ pub(crate) struct AppState {
     pub server_albums: Vec<ServerAlbum>,
     pub server_albums_loaded: bool,
     pub thumbs: BTreeMap<String, ThumbState>,
+    pub thumb_order: LruKeys,
+    pub thumb_inflight: usize,
     pub previews: BTreeMap<String, ThumbState>,
     pub pending_scope_change: Option<crate::model::PendingScopeChange>,
     pub playheads: BTreeMap<String, f64>,
@@ -100,6 +104,7 @@ impl Default for AppState {
             permission: PhotoPermission::NotDetermined,
             last_report: None,
             library: LibraryState::default(),
+            library_revision: 0,
             albums: AlbumsView::default(),
             albums_loaded: false,
             viewer: None,
@@ -107,6 +112,8 @@ impl Default for AppState {
             server_albums: Vec::new(),
             server_albums_loaded: false,
             thumbs: BTreeMap::new(),
+            thumb_order: LruKeys::default(),
+            thumb_inflight: 0,
             previews: BTreeMap::new(),
             pending_scope_change: None,
             playheads: BTreeMap::new(),
@@ -114,6 +121,34 @@ impl Default for AppState {
             platform: PlatformHints::default(),
         }
     }
+}
+
+impl AppState {
+    pub(crate) fn mark_library_changed(&mut self) {
+        self.library_revision = self.library_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn remember_thumb(&mut self, key: &str) {
+        self.thumb_order.touch(key);
+        while self.thumbs.len() > crate::model::THUMB_CACHE_CAP {
+            let Some(old) = self.thumb_order.pop_oldest() else {
+                break;
+            };
+            self.thumbs.remove(&old);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LibraryCacheKey {
+    store_revision: u64,
+    library_revision: u64,
+    account_generation: u64,
+}
+
+struct LibraryCacheEntry {
+    key: LibraryCacheKey,
+    view: LibraryView,
 }
 
 pub(crate) struct AppInner {
@@ -135,6 +170,10 @@ pub(crate) struct AppInner {
     pub sync_running: AtomicBool,
     pub sync_again: AtomicBool,
     pub account_generation: AtomicU64,
+    library_cache: Mutex<Option<LibraryCacheEntry>>,
+    stats_cache: Mutex<Option<(u64, QueueStats)>>,
+    library_generation: AtomicU64,
+    state_revision: AtomicU64,
 }
 
 impl AppInner {
@@ -143,6 +182,7 @@ impl AppInner {
     }
 
     pub(crate) fn wake(&self) {
+        self.state_revision.fetch_add(1, Ordering::Release);
         let waker = self.waker.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(waker) = waker {
             waker();
@@ -154,7 +194,18 @@ impl AppInner {
     }
 
     pub(crate) fn stats(&self) -> QueueStats {
-        self.store.read(queue_stats_in)
+        let mut cache = self.stats_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let revision = self.store.revision();
+        if let Some((cached_revision, stats)) = *cache
+            && cached_revision == revision
+        {
+            return stats;
+        }
+        let stats = self.store.read(queue_stats_in);
+        if self.store.revision() == revision {
+            *cache = Some((revision, stats));
+        }
+        stats
     }
 
     pub(crate) fn sync_context(&self) -> sync::SyncContext {
@@ -185,6 +236,34 @@ impl AppInner {
     }
 
     pub(crate) fn build_library_view(&self, state: &AppState) -> LibraryView {
+        let key = LibraryCacheKey {
+            store_revision: self.store.revision(),
+            library_revision: state.library_revision,
+            account_generation: self.account_generation.load(Ordering::SeqCst),
+        };
+        {
+            let cache = self.library_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.as_ref()
+                && entry.key == key
+            {
+                let mut view = entry.view.clone();
+                view.selected = Arc::new(state.library.selected.clone());
+                return view;
+            }
+        }
+        let mut view = self.build_library_view_uncached(state);
+        let generation = self.library_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        view.generation = generation;
+        view.selected = Arc::new(state.library.selected.clone());
+        let mut cache = self.library_cache.lock().unwrap_or_else(|e| e.into_inner());
+        *cache = Some(LibraryCacheEntry {
+            key,
+            view: view.clone(),
+        });
+        view
+    }
+
+    fn build_library_view_uncached(&self, state: &AppState) -> LibraryView {
         let settings = self.settings();
         let device_ids: Vec<String> = state
             .library
@@ -222,6 +301,8 @@ impl AppInner {
             }
         }
         let items = merge_library_items(items);
+        let photo_count = items.iter().filter(|item| !item.is_video()).count();
+        let video_count = items.len() - photo_count;
         let scope = crate::model::AlbumScope::of(&settings);
         let scope_note = if let Some(folder_id) = state.library.folder_id.as_deref() {
             let in_scope = scope.all
@@ -248,9 +329,10 @@ impl AppInner {
         LibraryView {
             title: state.library.title.clone(),
             folder_id: state.library.folder_id.clone(),
-            items,
-            states,
-            server_ids,
+            generation: 0,
+            items: Arc::new(items),
+            states: Arc::new(states),
+            server_ids: Arc::new(server_ids),
             loading: state.library.device_loading || state.library.server_loading,
             loading_more: state.library.loading_more,
             device_loaded: state.library.device.len() as u64,
@@ -260,10 +342,12 @@ impl AppInner {
             server_available: state.library.server_available,
             server_error: state.library.server_error.clone(),
             error: state.library.error.clone(),
-            selected: state.library.selected.clone(),
+            selected: Arc::new(state.library.selected.clone()),
             scope_note,
             has_more_device: state.library.has_more_device,
             has_more_server: state.library.has_more_server,
+            photo_count,
+            video_count,
         }
     }
 
@@ -272,7 +356,8 @@ impl AppInner {
         let library = self.build_library_view(state);
         library
             .items
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|item| {
                 let backup_status = item.device.as_ref().map(|device| {
                     resolve_backup_status(
@@ -366,6 +451,10 @@ impl App {
             sync_running: AtomicBool::new(false),
             sync_again: AtomicBool::new(false),
             account_generation: AtomicU64::new(0),
+            library_cache: Mutex::new(None),
+            stats_cache: Mutex::new(None),
+            library_generation: AtomicU64::new(0),
+            state_revision: AtomicU64::new(0),
         });
         Self { inner }
     }
@@ -394,6 +483,20 @@ impl App {
 
     pub fn apply_action(&self, action: Action) {
         actions::apply_action(&self.inner, action);
+    }
+
+    /// Cheap change token combining controller state, persisted store rows and
+    /// transfer progress. The shell caches `view()` until this moves.
+    pub fn revision(&self) -> (u64, u64, u64) {
+        (
+            self.inner.state_revision.load(Ordering::Acquire),
+            self.inner.store.revision(),
+            self.inner
+                .transfer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .revision(),
+        )
     }
 
     pub fn view(&self) -> AppView {
@@ -451,8 +554,8 @@ impl App {
             folder_sheet: state.folder_sheet.clone(),
             server_albums: state.server_albums.clone(),
             server_albums_loaded: state.server_albums_loaded,
-            thumbs: state.thumbs.clone(),
-            previews: state.previews.clone(),
+            thumbs: Arc::new(state.thumbs.clone()),
+            previews: Arc::new(state.previews.clone()),
             pending_scope_change: state.pending_scope_change.clone(),
             playheads: state.playheads.clone(),
             server_url,
@@ -466,6 +569,7 @@ impl App {
         let mut playing = false;
         let mut repaint_now = false;
         let mut playhead_update = None;
+        let mut changed = false;
         if let Some(viewer) = state.viewer.as_mut()
             && viewer.playing
         {
@@ -488,12 +592,16 @@ impl App {
                 repaint_now = true;
             }
             playing = viewer.playing;
+            changed = true;
             if let Some(item) = viewer.current() {
                 playhead_update = Some((item.key.clone(), viewer.position_secs));
             }
         }
         if let Some((key, position)) = playhead_update {
             state.playheads.insert(key, position);
+        }
+        if changed || repaint_now {
+            self.inner.state_revision.fetch_add(1, Ordering::Release);
         }
         let active_transfer = self
             .inner

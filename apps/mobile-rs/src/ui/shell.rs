@@ -10,6 +10,7 @@ pub struct Shell {
     app: Arc<App>,
     state: crate::ui::UiState,
     frame: u64,
+    cached_view: Option<((u64, u64, u64), crate::model::AppView)>,
 }
 
 impl Shell {
@@ -19,6 +20,7 @@ impl Shell {
             app,
             state: crate::ui::UiState::default(),
             frame: 0,
+            cached_view: None,
         }
     }
 }
@@ -26,8 +28,21 @@ impl Shell {
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame = self.frame.wrapping_add(1);
-        let view = self.app.view();
-        let actions = crate::ui::render(ui, &view, &mut self.state);
+        let revision = self.app.revision();
+        if self
+            .cached_view
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != revision)
+        {
+            let view = self.app.view();
+            self.cached_view = Some((revision, view));
+        }
+        let view = &self
+            .cached_view
+            .as_ref()
+            .expect("view cache was populated")
+            .1;
+        let actions = crate::ui::render(ui, view, &mut self.state);
         for action in actions {
             self.app.apply_action(action);
         }

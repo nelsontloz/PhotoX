@@ -1,10 +1,74 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::{
     AlbumProgress, AppSettings, AssetCandidate, BackupStatus, LibraryItem, MediaFolder,
     PhotoPermission, QueueStats, Route, ServerAlbum, ServerAsset, TransferProgress, UploadState,
 };
+
+/// Bounded cache capacity for decoded gallery thumbnails and GPU textures.
+pub const THUMB_CACHE_CAP: usize = 48;
+/// Maximum number of device/server thumbnail fetches allowed in flight.
+pub const THUMB_FETCH_CONCURRENCY: usize = 4;
+
+/// Small insertion-ordered key set used for LRU-ish cache eviction.
+#[derive(Debug, Clone, Default)]
+pub struct LruKeys {
+    order: VecDeque<String>,
+}
+
+impl LruKeys {
+    pub fn touch(&mut self, key: &str) {
+        if let Some(pos) = self.order.iter().position(|existing| existing == key) {
+            if let Some(existing) = self.order.remove(pos) {
+                self.order.push_back(existing);
+            }
+            return;
+        }
+        self.order.push_back(key.to_string());
+    }
+
+    pub fn pop_oldest(&mut self) -> Option<String> {
+        self.order.pop_front()
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        if let Some(pos) = self.order.iter().position(|existing| existing == key) {
+            self.order.remove(pos);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.order.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+}
+
+/// Decoded RGBA pixels produced off the UI thread. The UI only uploads these
+/// to an egui texture.
+#[derive(Debug, Clone)]
+pub struct DecodedImage {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Arc<[u8]>,
+}
+
+impl DecodedImage {
+    pub fn new(width: usize, height: usize, pixels: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            pixels: Arc::from(pixels.into_boxed_slice()),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PlatformHints {
@@ -39,7 +103,7 @@ pub struct SyncReport {
 #[derive(Debug, Clone)]
 pub enum ThumbState {
     Loading,
-    Ready(Arc<[u8]>),
+    Ready(Arc<DecodedImage>),
     Failed,
 }
 
@@ -58,9 +122,11 @@ pub fn server_thumb_key(file_id: &str) -> String {
 pub struct LibraryView {
     pub title: Option<String>,
     pub folder_id: Option<String>,
-    pub items: Vec<LibraryItem>,
-    pub states: BTreeMap<String, UploadState>,
-    pub server_ids: BTreeMap<String, String>,
+    /// Advances whenever the cached library content is rebuilt.
+    pub generation: u64,
+    pub items: Arc<Vec<LibraryItem>>,
+    pub states: Arc<BTreeMap<String, UploadState>>,
+    pub server_ids: Arc<BTreeMap<String, String>>,
     pub loading: bool,
     pub loading_more: bool,
     pub device_loaded: u64,
@@ -70,10 +136,12 @@ pub struct LibraryView {
     pub server_available: bool,
     pub server_error: Option<String>,
     pub error: Option<String>,
-    pub selected: BTreeSet<String>,
+    pub selected: Arc<BTreeSet<String>>,
     pub scope_note: Option<String>,
     pub has_more_device: bool,
     pub has_more_server: bool,
+    pub photo_count: usize,
+    pub video_count: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -151,8 +219,8 @@ pub struct AppView {
     pub folder_sheet: Option<FolderAlbumSheetView>,
     pub server_albums: Vec<ServerAlbum>,
     pub server_albums_loaded: bool,
-    pub thumbs: BTreeMap<String, ThumbState>,
-    pub previews: BTreeMap<String, ThumbState>,
+    pub thumbs: Arc<BTreeMap<String, ThumbState>>,
+    pub previews: Arc<BTreeMap<String, ThumbState>>,
     pub pending_scope_change: Option<PendingScopeChange>,
     pub playheads: BTreeMap<String, f64>,
     pub server_url: String,
@@ -181,11 +249,34 @@ impl Default for AppView {
             folder_sheet: None,
             server_albums: Vec::new(),
             server_albums_loaded: false,
-            thumbs: BTreeMap::new(),
-            previews: BTreeMap::new(),
+            thumbs: Arc::new(BTreeMap::new()),
+            previews: Arc::new(BTreeMap::new()),
             pending_scope_change: None,
             playheads: BTreeMap::new(),
             server_url: String::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lru_keys_touch_move_remove_and_bounds() {
+        let mut keys = LruKeys::default();
+        assert!(keys.is_empty());
+        for key in ["a", "b", "c"] {
+            keys.touch(key);
+        }
+        assert_eq!(keys.len(), 3);
+        keys.touch("a");
+        assert_eq!(keys.pop_oldest().as_deref(), Some("b"));
+        keys.remove("c");
+        assert_eq!(keys.pop_oldest().as_deref(), Some("a"));
+        assert!(keys.is_empty());
+        keys.touch("x");
+        keys.clear();
+        assert!(keys.is_empty());
     }
 }

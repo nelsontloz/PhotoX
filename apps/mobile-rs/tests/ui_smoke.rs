@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use chrono::{TimeZone, Utc};
 use photox_mobile::model::*;
 use photox_mobile::ui::{UiState, render};
@@ -29,13 +31,13 @@ fn sample_view() -> AppView {
         thumbnail_file_id: None,
         title: Some("clip.mp4".into()),
     };
-    view.library.items = vec![
+    view.library.items = Arc::new(vec![
         LibraryItem::device_only(device.clone()),
         LibraryItem::online_only(server),
-    ];
-    view.library
-        .states
-        .insert(device.local_id.clone(), UploadState::Uploaded);
+    ]);
+    view.library.photo_count = 1;
+    view.library.video_count = 1;
+    Arc::make_mut(&mut view.library.states).insert(device.local_id.clone(), UploadState::Uploaded);
     view
 }
 
@@ -67,7 +69,7 @@ fn renders_main_routes_without_panicking() {
     let items = view.library.items.clone();
     view.viewer = Some(ViewerView {
         items: items
-            .into_iter()
+            .iter()
             .map(|item| ViewerItem {
                 key: item.key(),
                 title: item.title(),

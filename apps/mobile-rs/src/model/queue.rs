@@ -286,9 +286,14 @@ pub struct TransferProgress {
     pub speed_bytes_per_second: f64,
     pub completed_transfers: u32,
     started_at: Option<std::time::Instant>,
+    revision: u64,
 }
 
 impl TransferProgress {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn begin(
         &mut self,
         local_id: impl Into<String>,
@@ -296,6 +301,7 @@ impl TransferProgress {
         total_bytes: u64,
         phase: TransferPhase,
     ) {
+        self.revision = self.revision.wrapping_add(1);
         self.local_id = Some(local_id.into());
         self.file_name = Some(file_name.into());
         self.total_bytes = total_bytes;
@@ -309,6 +315,7 @@ impl TransferProgress {
         if self.phase == TransferPhase::Idle {
             return;
         }
+        self.revision = self.revision.wrapping_add(1);
         self.sent_bytes = sent_bytes;
         if let Some(started) = self.started_at {
             let secs = started.elapsed().as_secs_f64();
@@ -322,6 +329,7 @@ impl TransferProgress {
         if self.phase == TransferPhase::Idle {
             return;
         }
+        self.revision = self.revision.wrapping_add(1);
         self.phase = TransferPhase::Idle;
         self.speed_bytes_per_second = 0.0;
         self.completed_transfers = self.completed_transfers.saturating_add(1);
@@ -329,7 +337,9 @@ impl TransferProgress {
     }
 
     pub fn reset(&mut self) {
+        let revision = self.revision.wrapping_add(1);
         *self = Self::default();
+        self.revision = revision;
     }
 
     pub fn active(&self) -> bool {

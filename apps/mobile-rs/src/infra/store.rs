@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -30,6 +31,7 @@ pub struct Store {
     state: Mutex<StoreState>,
     writer: Mutex<Option<WriterHandle>>,
     recovered_from_corrupt: bool,
+    revision: AtomicU64,
 }
 
 impl Store {
@@ -71,6 +73,7 @@ impl Store {
                 join: Some(join),
             })),
             recovered_from_corrupt: recovered,
+            revision: AtomicU64::new(0),
         }))
     }
 
@@ -87,11 +90,17 @@ impl Store {
         f(&guard)
     }
 
+    /// Advances on every mutation so cached views can skip rebuilding.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
     /// Mutates the state and schedules an atomic snapshot write. All mutations
     /// go through this lock, so callers never observe a half-applied change.
     pub fn mutate<T>(&self, f: impl FnOnce(&mut StoreState) -> T) -> T {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let out = f(&mut guard);
+        self.revision.fetch_add(1, Ordering::Release);
         if let Ok(json) = serde_json::to_string(&*guard)
             && let Some(handle) = self
                 .writer
@@ -213,6 +222,19 @@ mod tests {
     use super::*;
     use crate::model::{AppSettings, QueueRow, UploadState};
     use chrono::Utc;
+
+    #[test]
+    fn revision_advances_on_mutate_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("store.json")).unwrap();
+        assert_eq!(store.revision(), 0);
+        store.mutate(|s| s.settings.include_videos = true);
+        assert_eq!(store.revision(), 1);
+        store.read(|_| ());
+        assert_eq!(store.revision(), 1);
+        store.mutate(|s| s.settings.include_videos = false);
+        assert_eq!(store.revision(), 2);
+    }
 
     #[test]
     fn loads_default_and_persists_atomically() {

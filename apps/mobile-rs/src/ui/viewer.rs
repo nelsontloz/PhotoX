@@ -3,7 +3,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Ui, Vec2, v
 use crate::model::{Action, AppView, BackupStatus, ThumbRequest, ThumbState, ViewerView};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{self, BannerTone};
-use crate::ui::{UiState, texture_for};
+use crate::ui::{UiState, remove_texture, texture_for};
 
 pub fn viewer_screen(
     ui: &mut Ui,
@@ -36,7 +36,7 @@ pub fn viewer_screen(
     };
     if state.viewer.preview_key != desired_preview {
         if let Some(old) = state.viewer.preview_key.take() {
-            state.textures.remove(&old);
+            remove_texture(state, &old);
         }
         state.viewer.preview_key = desired_preview;
     }
@@ -378,8 +378,8 @@ pub fn viewer_screen(
 
         if !item.preview_key.is_empty() {
             let texture_id = match view.previews.get(&item.preview_key) {
-                Some(ThumbState::Ready(bytes)) => {
-                    texture_for(ui.ctx(), state, &item.preview_key, bytes).map(|t| t.id())
+                Some(ThumbState::Ready(image)) => {
+                    texture_for(ui.ctx(), state, &item.preview_key, image).map(|t| t.id())
                 }
                 _ => None,
             };

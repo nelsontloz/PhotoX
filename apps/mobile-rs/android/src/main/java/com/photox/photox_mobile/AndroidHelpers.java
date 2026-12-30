@@ -456,6 +456,11 @@ public final class AndroidHelpers {
     }
 
     private static String thumbnailFor(Context context, String localId, int size) throws Exception {
+        File dir = new File(context.getCacheDir(), "photox-thumbs");
+        File out = new File(dir, "thumb-" + localId + "-" + size + ".jpg");
+        if (out.exists() && out.length() > 0) {
+            return out.getAbsolutePath();
+        }
         Uri uri = itemUri(localId);
         Bitmap bitmap;
         if (size >= 1024) {
@@ -466,11 +471,9 @@ public final class AndroidHelpers {
         if (bitmap == null) {
             return "";
         }
-        File dir = new File(context.getCacheDir(), "photox-thumbs");
         if (!dir.exists()) {
             dir.mkdirs();
         }
-        File out = new File(dir, "thumb-" + localId + "-" + size + ".jpg");
         File tmp = new File(dir, "thumb-" + localId + "-" + size + ".tmp");
         try (FileOutputStream file = new FileOutputStream(tmp)) {
             bitmap.compress(Bitmap.CompressFormat.JPEG, size >= 1024 ? 92 : 85, file);

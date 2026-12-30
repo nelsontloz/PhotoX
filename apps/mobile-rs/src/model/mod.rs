@@ -1,5 +1,6 @@
 mod action;
 mod auth;
+mod gallery_layout;
 mod library;
 mod media;
 mod month_rail;
@@ -10,6 +11,7 @@ mod view;
 
 pub use action::*;
 pub use auth::*;
+pub use gallery_layout::*;
 pub use library::*;
 pub use media::*;
 pub use month_rail::*;

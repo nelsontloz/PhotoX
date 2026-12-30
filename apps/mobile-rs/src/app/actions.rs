@@ -9,10 +9,10 @@ use crate::app::sync;
 use crate::app::uploader::clear_upload_spool;
 use crate::app::{AppInner, AppState};
 use crate::model::{
-    Action, AlbumProgress, AppSettings, AssetCandidate, BackupStatus, MediaFilter,
-    PendingScopeChange, PhotoPermission, Route, ServerAlbum, ServerAsset, Tab, ThumbRequest,
-    ThumbState, ViewerView, album_scope_label, only_album_in_scope, prune_missing_folders,
-    resolve_backup_status,
+    Action, AlbumProgress, AppSettings, AssetCandidate, BackupStatus, DecodedImage, MediaFilter,
+    PendingScopeChange, PhotoPermission, Route, ServerAlbum, ServerAsset, THUMB_FETCH_CONCURRENCY,
+    Tab, ThumbRequest, ThumbState, ViewerView, album_scope_label, only_album_in_scope,
+    prune_missing_folders, resolve_backup_status,
 };
 
 const DEVICE_PAGE_SIZE: u64 = 100;
@@ -76,6 +76,7 @@ pub(crate) fn apply_action(inner: &Arc<AppInner>, action: Action) {
                 Route::AlbumDetail { .. } => {
                     state.route = Route::Shell(Tab::Albums);
                     state.library = Default::default();
+                    state.mark_library_changed();
                     drop(state);
                     inner.scope.cancel_all();
                     inner.ensure_albums_loaded();
@@ -109,6 +110,7 @@ pub(crate) fn apply_action(inner: &Arc<AppInner>, action: Action) {
                 state.library = Default::default();
                 state.library.folder_id = Some(folder_id);
                 state.library.title = Some(title);
+                state.mark_library_changed();
             }
             inner.scope.cancel_all();
             inner.load_library_first_page();
@@ -180,7 +182,9 @@ pub(crate) fn apply_action(inner: &Arc<AppInner>, action: Action) {
                 state.library.server_error = None;
                 state.library.server_available = true;
                 state.library.server_loading = true;
+                state.mark_library_changed();
             }
+            inner.wake();
             inner.load_server_page(0, true);
         }
         Action::ToggleSelect { local_id } => {
@@ -498,6 +502,7 @@ impl AppInner {
             state.library.error = None;
             state.library.has_more_device = false;
             state.library.has_more_server = false;
+            state.mark_library_changed();
         }
         self.load_device_page(0, true, folder_id.clone());
         if folder_id.is_none() {
@@ -559,6 +564,7 @@ impl AppInner {
                     state.library.has_more_device = false;
                 }
             }
+            state.mark_library_changed();
             drop(state);
             inner.wake();
         });
@@ -608,6 +614,7 @@ impl AppInner {
                     state.library.has_more_server = false;
                 }
             }
+            state.mark_library_changed();
             drop(state);
             inner.wake();
         });
@@ -641,6 +648,7 @@ impl AppInner {
                         state.albums.error = None;
                         state.albums.progress.clear();
                         state.albums_loaded = true;
+                        state.mark_library_changed();
                     }
                     inner.wake();
                     for folder in folders {
@@ -781,6 +789,7 @@ impl AppInner {
         }
         let mut state = self.state();
         state.library = Default::default();
+        state.mark_library_changed();
         state.albums = Default::default();
         state.albums_loaded = false;
         state.viewer = None;
@@ -788,6 +797,8 @@ impl AppInner {
         state.server_albums.clear();
         state.server_albums_loaded = false;
         state.thumbs.clear();
+        state.thumb_order.clear();
+        state.thumb_inflight = 0;
         state.previews.clear();
         state.pending_scope_change = None;
         state.playheads.clear();
@@ -869,6 +880,7 @@ fn load_more_library(inner: &Arc<AppInner>) {
         if load_server {
             state.library.server_loading = true;
         }
+        state.mark_library_changed();
         (
             state.library.folder_id.clone(),
             state.library.device.len() as u64,
@@ -886,18 +898,33 @@ fn load_more_library(inner: &Arc<AppInner>) {
     }
 }
 
+fn decode_image(bytes: &[u8]) -> Option<DecodedImage> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let rgba = image.to_rgba8();
+    let width = rgba.width() as usize;
+    let height = rgba.height() as usize;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(DecodedImage::new(width, height, rgba.into_raw()))
+}
+
 fn request_image(inner: &Arc<AppInner>, key: String, request: ThumbRequest, preview: bool) {
     {
         let mut state = inner.state();
-        let map = if preview {
-            &mut state.previews
+        if preview {
+            if state.previews.contains_key(&key) {
+                return;
+            }
+            state.previews.insert(key.clone(), ThumbState::Loading);
         } else {
-            &mut state.thumbs
-        };
-        if map.contains_key(&key) {
-            return;
+            if state.thumbs.contains_key(&key) || state.thumb_inflight >= THUMB_FETCH_CONCURRENCY {
+                return;
+            }
+            state.thumbs.insert(key.clone(), ThumbState::Loading);
+            state.thumb_inflight += 1;
+            state.remember_thumb(&key);
         }
-        map.insert(key.clone(), ThumbState::Loading);
     }
     inner.wake();
     let inner2 = inner.clone();
@@ -915,26 +942,42 @@ fn request_image(inner: &Arc<AppInner>, key: String, request: ThumbRequest, prev
             .await
             .ok(),
         };
+        let decoded = match bytes {
+            Some(bytes) if !bytes.is_empty() => {
+                tokio::task::spawn_blocking(move || decode_image(&bytes))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
         if generation != inner2.account_generation.load(Ordering::SeqCst) {
+            let mut state = inner2.state();
+            if !preview {
+                state.thumb_inflight = state.thumb_inflight.saturating_sub(1);
+            }
             return;
         }
         {
             let mut state = inner2.state();
+            if !preview {
+                state.thumb_inflight = state.thumb_inflight.saturating_sub(1);
+            }
             let map = if preview {
                 &mut state.previews
             } else {
                 &mut state.thumbs
             };
-            if !matches!(map.get(&key), Some(ThumbState::Loading)) {
-                return;
-            }
-            let next = match bytes {
-                Some(bytes) if !bytes.is_empty() => {
-                    ThumbState::Ready(Arc::from(bytes.into_boxed_slice()))
+            if matches!(map.get(&key), Some(ThumbState::Loading)) {
+                let next = match decoded {
+                    Some(image) => ThumbState::Ready(Arc::new(image)),
+                    None => ThumbState::Failed,
+                };
+                map.insert(key.clone(), next);
+                if !preview {
+                    state.remember_thumb(&key);
                 }
-                _ => ThumbState::Failed,
-            };
-            map.insert(key, next);
+            }
         }
         inner2.wake();
     });
@@ -1332,4 +1375,27 @@ fn create_server_album(
         }
         inner2.wake();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_image_reports_rgba_dimensions() {
+        let mut pixels = image::RgbaImage::new(2, 1);
+        pixels.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(pixels)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let decoded = decode_image(&bytes).expect("png decodes");
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert_eq!(decoded.pixels.len(), 8);
+        assert_eq!(&decoded.pixels[0..4], &[255, 0, 0, 255]);
+        assert!(decode_image(b"not an image").is_none());
+    }
 }
