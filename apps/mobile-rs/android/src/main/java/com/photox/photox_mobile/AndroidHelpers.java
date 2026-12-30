@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -14,8 +15,14 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.provider.MediaStore;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Size;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.VideoView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -43,6 +50,16 @@ public final class AndroidHelpers {
     private static final String PREFS = "photox_secure";
     private static final String KEY_ALIAS = "photox_mobile_session_key";
     private static final String SESSION_KEY = "session";
+
+    private static VideoView videoView;
+    private static Handler videoHandler;
+    private static Runnable videoTicker;
+    private static volatile boolean videoAutoPlay;
+    private static volatile boolean videoPrepared;
+    private static volatile long videoPositionMs;
+    private static volatile long videoDurationMs;
+    private static volatile long videoPendingSeekMs = -1;
+    private static volatile String videoError = "";
 
     private AndroidHelpers() {}
 
@@ -80,6 +97,38 @@ public final class AndroidHelpers {
                     return thumbnailFor(context, a1, Integer.parseInt(a2));
                 case "playableUri":
                     return playableUri(context, a1);
+                case "videoLoad":
+                    videoLoad(context, a1);
+                    return "";
+                case "videoPlay":
+                    videoPlay(context);
+                    return "";
+                case "videoPause":
+                    videoPause(context);
+                    return "";
+                case "videoSeek":
+                    videoSeek(context, Long.parseLong(a1));
+                    return "";
+                case "videoStop":
+                    videoStop(context);
+                    return "";
+                case "videoRect":
+                    videoRect(
+                            context,
+                            Integer.parseInt(a1),
+                            Integer.parseInt(a2),
+                            Integer.parseInt(a3),
+                            Integer.parseInt(a4));
+                    return "";
+                case "videoHide":
+                    videoHide(context);
+                    return "";
+                case "videoPosition":
+                    return Long.toString(videoPositionMs);
+                case "videoDuration":
+                    return Long.toString(videoDurationMs);
+                case "videoError":
+                    return takeVideoError();
                 case "secureRead":
                     return secureRead(context);
                 case "secureWrite":
@@ -100,6 +149,9 @@ public final class AndroidHelpers {
                     return "";
                 case "insets":
                     return insets(context);
+                case "moveTaskToBack":
+                    moveTaskToBack(context);
+                    return "";
                 default:
                     throw new IllegalArgumentException("unknown request: " + request);
             }
@@ -405,8 +457,10 @@ public final class AndroidHelpers {
 
     private static String thumbnailFor(Context context, String localId, int size) throws Exception {
         Uri uri = itemUri(localId);
-        Bitmap bitmap = null;
-        if (Build.VERSION.SDK_INT >= 29) {
+        Bitmap bitmap;
+        if (size >= 1024) {
+            bitmap = previewBitmap(context, uri, size);
+        } else {
             bitmap = context.getContentResolver().loadThumbnail(uri, new Size(size, size), null);
         }
         if (bitmap == null) {
@@ -417,16 +471,261 @@ public final class AndroidHelpers {
             dir.mkdirs();
         }
         File out = new File(dir, "thumb-" + localId + "-" + size + ".jpg");
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, bytes);
-        try (FileOutputStream file = new FileOutputStream(out)) {
-            file.write(bytes.toByteArray());
+        File tmp = new File(dir, "thumb-" + localId + "-" + size + ".tmp");
+        try (FileOutputStream file = new FileOutputStream(tmp)) {
+            bitmap.compress(Bitmap.CompressFormat.JPEG, size >= 1024 ? 92 : 85, file);
+        }
+        bitmap.recycle();
+        if (out.exists()) {
+            out.delete();
+        }
+        if (!tmp.renameTo(out)) {
+            throw new IllegalStateException("could not move thumbnail");
         }
         return out.getAbsolutePath();
     }
 
+    private static Bitmap previewBitmap(Context context, Uri uri, int maxDim) throws Exception {
+        int mediaType = -1;
+        try (Cursor cursor = context.getContentResolver().query(
+                uri, new String[] { "media_type" }, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                mediaType = cursor.getInt(0);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) {
+            int poster = Math.min(maxDim, 1024);
+            return context.getContentResolver()
+                    .loadThumbnail(uri, new Size(poster, poster), null);
+        }
+        ImageDecoder.Source source =
+                ImageDecoder.createSource(context.getContentResolver(), uri);
+        return ImageDecoder.decodeBitmap(source, (decoder, info, src) -> {
+            Size size = info.getSize();
+            int width = size.getWidth();
+            int height = size.getHeight();
+            int longest = Math.max(width, height);
+            if (longest > maxDim && longest > 0) {
+                float scale = (float) maxDim / (float) longest;
+                decoder.setTargetSize(
+                        Math.max(1, Math.round(width * scale)),
+                        Math.max(1, Math.round(height * scale)));
+            }
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+        });
+    }
+
     private static String playableUri(Context context, String localId) {
         return itemUri(localId).toString();
+    }
+
+    // --- video playback ---
+
+    private static void ensureVideoTicker() {
+        if (videoHandler == null) {
+            videoHandler = new Handler(Looper.getMainLooper());
+        }
+        if (videoTicker == null) {
+            videoTicker = new Runnable() {
+                @Override
+                public void run() {
+                    if (videoView != null && videoPrepared) {
+                        try {
+                            int position = videoView.getCurrentPosition();
+                            if (position >= 0) {
+                                videoPositionMs = position;
+                            }
+                            int duration = videoView.getDuration();
+                            if (duration > 0) {
+                                videoDurationMs = duration;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    videoHandler.postDelayed(this, 100);
+                }
+            };
+            videoHandler.postDelayed(videoTicker, 100);
+        }
+    }
+
+    private static void videoLoad(Context context, String uriString) throws Exception {
+        if (!(context instanceof Activity)) {
+            videoError = "Playback needs an Activity";
+            return;
+        }
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> {
+            try {
+                if (videoView == null) {
+                    videoView = new VideoView(activity);
+                    videoView.setZOrderMediaOverlay(true);
+                    activity.addContentView(
+                            videoView, new FrameLayout.LayoutParams(1, 1));
+                }
+                try {
+                    videoView.stopPlayback();
+                } catch (Throwable ignored) {
+                }
+                videoView.setVisibility(View.GONE);
+                videoAutoPlay = false;
+                videoPrepared = false;
+                videoPositionMs = 0;
+                videoDurationMs = 0;
+                videoPendingSeekMs = -1;
+                videoError = "";
+                videoView.setOnPreparedListener(mp -> {
+                    videoPrepared = true;
+                    int duration = mp.getDuration();
+                    if (duration > 0) {
+                        videoDurationMs = duration;
+                    }
+                    long pending = videoPendingSeekMs;
+                    if (pending >= 0) {
+                        videoPendingSeekMs = -1;
+                        videoPositionMs = pending;
+                        videoView.seekTo((int) pending);
+                    }
+                    if (videoAutoPlay) {
+                        videoView.start();
+                    }
+                });
+                videoView.setOnErrorListener((mp, what, extra) -> {
+                    videoError = "Video playback failed (" + what + "/" + extra + ")";
+                    videoPrepared = false;
+                    videoAutoPlay = false;
+                    return true;
+                });
+                videoView.setOnCompletionListener(mp -> {
+                    videoAutoPlay = false;
+                    videoPositionMs = videoDurationMs;
+                });
+                videoView.setVideoURI(Uri.parse(uriString));
+                ensureVideoTicker();
+            } catch (Throwable error) {
+                videoError = error.getClass().getSimpleName() + ": " + error.getMessage();
+            }
+        });
+    }
+
+    private static void videoPlay(Context context) {
+        if (!(context instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> {
+            videoError = "";
+            videoAutoPlay = true;
+            if (videoView != null && videoPrepared) {
+                try {
+                    videoView.start();
+                } catch (Throwable error) {
+                    videoError = error.getClass().getSimpleName() + ": " + error.getMessage();
+                }
+            }
+        });
+    }
+
+    private static void videoPause(Context context) {
+        if (!(context instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> {
+            videoAutoPlay = false;
+            if (videoView != null && videoPrepared) {
+                try {
+                    videoView.pause();
+                    videoPositionMs = videoView.getCurrentPosition();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private static void videoSeek(Context context, long positionMs) {
+        if (!(context instanceof Activity) || positionMs < 0) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> {
+            videoPositionMs = positionMs;
+            if (videoView != null && videoPrepared) {
+                try {
+                    videoView.seekTo((int) positionMs);
+                } catch (Throwable ignored) {
+                }
+            } else {
+                videoPendingSeekMs = positionMs;
+            }
+        });
+    }
+
+    private static void videoStop(Context context) {
+        if (!(context instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> {
+            videoAutoPlay = false;
+            videoPrepared = false;
+            videoPositionMs = 0;
+            videoDurationMs = 0;
+            videoPendingSeekMs = -1;
+            videoError = "";
+            if (videoView != null) {
+                try {
+                    videoView.stopPlayback();
+                } catch (Throwable ignored) {
+                }
+                videoView.setVisibility(View.GONE);
+            }
+        });
+    }
+
+    private static void videoRect(Context context, int x, int y, int width, int height) {
+        if (!(context instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> {
+            if (videoView == null) {
+                return;
+            }
+            ViewGroup.LayoutParams raw = videoView.getLayoutParams();
+            FrameLayout.LayoutParams lp;
+            if (raw instanceof FrameLayout.LayoutParams) {
+                lp = (FrameLayout.LayoutParams) raw;
+            } else {
+                lp = new FrameLayout.LayoutParams(Math.max(1, width), Math.max(1, height));
+            }
+            lp.width = Math.max(1, width);
+            lp.height = Math.max(1, height);
+            lp.leftMargin = Math.max(0, x);
+            lp.topMargin = Math.max(0, y);
+            videoView.setLayoutParams(lp);
+            videoView.setVisibility(View.VISIBLE);
+            videoView.bringToFront();
+        });
+    }
+
+    private static void videoHide(Context context) {
+        if (!(context instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> {
+            if (videoView != null) {
+                videoView.setVisibility(View.GONE);
+            }
+        });
+    }
+
+    private static String takeVideoError() {
+        String error = videoError;
+        videoError = "";
+        return error;
     }
 
     // --- secure storage ---
@@ -549,6 +848,14 @@ public final class AndroidHelpers {
             Thread.currentThread().interrupt();
         }
         return result[0];
+    }
+
+    private static void moveTaskToBack(Context context) {
+        if (!(context instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> activity.moveTaskToBack(true));
     }
 
     private static void configureSystemBars(Context context) {

@@ -951,6 +951,7 @@ fn open_viewer(inner: &Arc<AppInner>, key: &str) {
     let position = inner.state().playheads.get(key).copied().unwrap_or(0.0);
     {
         let mut state = inner.state();
+        state.previews.clear();
         state.viewer = Some(ViewerView {
             items,
             index,
@@ -979,7 +980,7 @@ fn load_viewer_preview(inner: &Arc<AppInner>) {
     let request = if let Some(device) = &item.device {
         ThumbRequest::Device {
             local_id: device.local_id.clone(),
-            size: 1024,
+            size: crate::model::VIEWER_PREVIEW_SIZE,
         }
     } else if let Some(server) = &item.server {
         match &server.thumbnail_file_id {
@@ -1009,6 +1010,7 @@ fn close_viewer(inner: &Arc<AppInner>) {
         let mut state = inner.state();
         save_viewer_playhead(&mut state);
         state.viewer = None;
+        state.previews.clear();
     }
     let inner2 = inner.clone();
     inner.rt.spawn(async move {
@@ -1019,7 +1021,6 @@ fn close_viewer(inner: &Arc<AppInner>) {
 }
 
 fn viewer_step(inner: &Arc<AppInner>, delta: i32) {
-    let was_playing;
     {
         let mut state = inner.state();
         save_viewer_playhead(&mut state);
@@ -1031,21 +1032,25 @@ fn viewer_step(inner: &Arc<AppInner>, delta: i32) {
         if next_index < 0 || next_index >= viewer.items.len() as i32 {
             return;
         }
-        was_playing = viewer.playing;
+        let old_preview = viewer.current().map(|item| item.preview_key.clone());
         viewer.index = next_index as usize;
         viewer.playing = false;
         viewer.duration_secs = None;
         viewer.error = None;
         let key = viewer.items[viewer.index].key.clone();
         viewer.position_secs = playheads.get(&key).copied().unwrap_or(0.0);
+        let new_preview = viewer.current().map(|item| item.preview_key.clone());
+        if let Some(old_preview) = old_preview
+            && new_preview.as_deref() != Some(old_preview.as_str())
+        {
+            state.previews.remove(&old_preview);
+        }
     }
-    if was_playing {
-        let inner2 = inner.clone();
-        inner.rt.spawn(async move {
-            let _ = inner2.player.pause().await;
-            let _ = inner2.wakelock.set_awake(false).await;
-        });
-    }
+    let inner2 = inner.clone();
+    inner.rt.spawn(async move {
+        let _ = inner2.player.stop().await;
+        let _ = inner2.wakelock.set_awake(false).await;
+    });
     load_viewer_preview(inner);
     inner.wake();
 }

@@ -1,13 +1,24 @@
+pub mod icons;
 pub mod library;
 pub mod screens;
 pub mod shell;
+pub mod theme;
 pub mod viewer;
 
 use std::collections::HashMap;
 
 use eframe::egui;
 
-use crate::model::{Action, AppView, Route};
+use crate::model::{Action, AppView, Route, Tab};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LibraryFilter {
+    #[default]
+    All,
+    Photos,
+    Videos,
+    NotBackedUp,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct LoginForm {
@@ -27,6 +38,9 @@ pub struct ViewerUi {
     pub drag_start: Option<egui::Pos2>,
     pub drag_start_pan: egui::Vec2,
     pub scroll_offset: f32,
+    pub preview_key: Option<String>,
+    pub video_key: Option<String>,
+    pub video_rect: Option<(i32, i32, i32, i32)>,
 }
 
 pub struct UiState {
@@ -42,6 +56,11 @@ pub struct UiState {
     pub viewer: ViewerUi,
     pub pending_tab: Option<crate::model::Tab>,
     pub last_scroll_pixels: f32,
+    pub grid_columns: usize,
+    pub selection_mode: bool,
+    pub search_open: bool,
+    pub search_query: String,
+    pub library_filter: LibraryFilter,
 }
 
 impl Default for UiState {
@@ -59,16 +78,17 @@ impl Default for UiState {
             viewer: ViewerUi::default(),
             pending_tab: None,
             last_scroll_pixels: 0.0,
+            grid_columns: 3,
+            selection_mode: false,
+            search_open: false,
+            search_query: String::new(),
+            library_filter: LibraryFilter::All,
         }
     }
 }
 
 pub fn install_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = egui::Color32::from_rgb(16, 20, 20);
-    visuals.window_fill = egui::Color32::from_rgb(24, 30, 30);
-    visuals.extreme_bg_color = egui::Color32::from_rgb(12, 16, 16);
-    ctx.set_visuals(visuals);
+    theme::install(ctx);
 }
 
 pub fn render(ui: &mut egui::Ui, view: &AppView, state: &mut UiState) -> Vec<Action> {
@@ -80,11 +100,48 @@ pub fn render(ui: &mut egui::Ui, view: &AppView, state: &mut UiState) -> Vec<Act
         state.server_edit_open = false;
         state.textures.clear();
         state.sign_out_confirm = false;
+        state.selection_mode = false;
+        state.search_open = false;
+        state.search_query.clear();
+        state.library_filter = LibraryFilter::All;
+        state.grid_columns = 3;
     }
     state.login_was_signed_in = view.signed_in;
+    if !matches!(
+        view.route,
+        Route::Shell(Tab::Library) | Route::AlbumDetail { .. }
+    ) {
+        state.selection_mode = false;
+    }
 
-    ui.painter()
-        .rect_filled(ui.max_rect(), 0.0, egui::Color32::from_rgb(16, 20, 20));
+    if view.viewer.is_none() && state.viewer.item_key.is_some() {
+        if state.viewer.video_key.is_some() || state.viewer.video_rect.is_some() {
+            crate::platform::set_video_surface_rect(None);
+        }
+        if let Some(key) = state.viewer.preview_key.take() {
+            state.textures.remove(&key);
+        }
+        state.viewer = ViewerUi::default();
+    }
+
+    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
+        if view.viewer.is_some()
+            || view.folder_sheet.is_some()
+            || matches!(view.route, Route::AlbumDetail { .. } | Route::Settings)
+        {
+            actions.push(Action::NavigateBack);
+        } else if state.selection_mode {
+            state.selection_mode = false;
+            actions.push(Action::ClearSelection);
+        } else if state.search_open {
+            state.search_open = false;
+            state.search_query.clear();
+        } else if matches!(view.route, Route::Shell(_) | Route::Login) {
+            crate::platform::move_task_to_back();
+        }
+    }
+
+    ui.painter().rect_filled(ui.max_rect(), 0.0, theme::SURFACE);
     let safe = view.platform;
     let margin = egui::Margin {
         left: safe.safe_left.round().clamp(0.0, 127.0) as i8,
@@ -94,49 +151,62 @@ pub fn render(ui: &mut egui::Ui, view: &AppView, state: &mut UiState) -> Vec<Act
             .round()
             .clamp(0.0, 127.0) as i8,
     };
-    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-        if let Some(viewer) = &view.viewer {
-            viewer::viewer_screen(ui, view, viewer, state, &mut actions);
-            return;
-        }
-        egui::CentralPanel::default().show(ui, |ui| match &view.route {
-            Route::Login => screens::login_screen(ui, view, state, &mut actions),
-            Route::Shell(tab) => {
-                let tab = *tab;
-                egui::Panel::bottom("photox-nav").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (label, value) in [
-                            ("Library", crate::model::Tab::Library),
-                            ("Albums", crate::model::Tab::Albums),
-                            ("Backup", crate::model::Tab::Backup),
-                        ] {
-                            if ui.selectable_label(tab == value, label).clicked() {
-                                actions.push(Action::OpenTab(value));
-                            }
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Settings").clicked() {
-                                actions.push(Action::OpenSettings);
-                            }
-                        });
-                    });
-                });
-                egui::CentralPanel::default().show(ui, |ui| match tab {
-                    crate::model::Tab::Library => {
-                        library::library_screen(ui, view, state, &mut actions)
-                    }
-                    crate::model::Tab::Albums => {
-                        screens::albums_screen(ui, view, state, &mut actions)
-                    }
-                    crate::model::Tab::Backup => {
-                        screens::backup_screen(ui, view, state, &mut actions)
-                    }
-                });
+    egui::Frame::new()
+        .fill(theme::SURFACE)
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            if let Some(viewer) = &view.viewer {
+                viewer::viewer_screen(ui, view, viewer, state, &mut actions);
+                return;
             }
-            Route::AlbumDetail { .. } => library::library_screen(ui, view, state, &mut actions),
-            Route::Settings => screens::settings_screen(ui, view, state, &mut actions),
+            match &view.route {
+                Route::Login => {
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        screens::login_screen(ui, view, state, &mut actions)
+                    });
+                }
+                Route::Shell(tab) => {
+                    let tab = *tab;
+                    egui::Panel::bottom("photox-nav")
+                        .exact_size(theme::NAV_HEIGHT)
+                        .frame(egui::Frame::new().fill(theme::SURFACE))
+                        .show(ui, |ui| nav_bar(ui, view, &mut actions));
+                    match tab {
+                        Tab::Library => {
+                            gallery_top_panel(ui, view, state, &mut actions);
+                            egui::CentralPanel::no_frame().show(ui, |ui| {
+                                library::library_screen(ui, view, state, &mut actions)
+                            });
+                        }
+                        Tab::Albums => {
+                            egui::CentralPanel::no_frame().show(ui, |ui| {
+                                screens::albums_screen(ui, view, state, &mut actions)
+                            });
+                        }
+                        Tab::Backup => {
+                            egui::CentralPanel::no_frame().show(ui, |ui| {
+                                screens::backup_screen(ui, view, state, &mut actions)
+                            });
+                        }
+                    }
+                }
+                Route::AlbumDetail { .. } => {
+                    gallery_top_panel(ui, view, state, &mut actions);
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        library::library_screen(ui, view, state, &mut actions)
+                    });
+                }
+                Route::Settings => {
+                    egui::Panel::bottom("photox-nav")
+                        .exact_size(theme::NAV_HEIGHT)
+                        .frame(egui::Frame::new().fill(theme::SURFACE))
+                        .show(ui, |ui| nav_bar(ui, view, &mut actions));
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        screens::settings_screen(ui, view, state, &mut actions)
+                    });
+                }
+            }
         });
-    });
     if view.viewer.is_some() {
         return actions;
     }
@@ -154,6 +224,93 @@ pub fn render(ui: &mut egui::Ui, view: &AppView, state: &mut UiState) -> Vec<Act
         screens::sign_out_dialog(ui, state, &mut actions);
     }
     actions
+}
+
+fn gallery_top_panel(
+    ui: &mut egui::Ui,
+    view: &AppView,
+    state: &mut UiState,
+    actions: &mut Vec<Action>,
+) {
+    egui::Panel::top("photox-library-top")
+        .frame(
+            egui::Frame::new()
+                .fill(theme::SURFACE)
+                .inner_margin(egui::Margin {
+                    left: 16,
+                    right: 16,
+                    top: 10,
+                    bottom: 8,
+                }),
+        )
+        .show(ui, |ui| {
+            library::library_top_bar(ui, view, state, actions);
+        });
+}
+
+fn nav_bar(ui: &mut egui::Ui, view: &AppView, actions: &mut Vec<Action>) {
+    let active = match &view.route {
+        Route::Shell(Tab::Backup) => 0,
+        Route::Shell(Tab::Albums) => 1,
+        Route::Shell(Tab::Library) | Route::AlbumDetail { .. } => 2,
+        Route::Settings => 3,
+        Route::Login => 2,
+    };
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        ui.max_rect().top(),
+        egui::Stroke::new(1.0, theme::BORDER),
+    );
+    let width = ui.available_width() / 4.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let items = [
+            (
+                "Dashboard",
+                icons::Icon::Dashboard,
+                0usize,
+                Action::OpenTab(Tab::Backup),
+            ),
+            (
+                "Folders",
+                icons::Icon::Folder,
+                1,
+                Action::OpenTab(Tab::Albums),
+            ),
+            (
+                "Gallery",
+                icons::Icon::Gallery,
+                2,
+                Action::OpenTab(Tab::Library),
+            ),
+            ("Settings", icons::Icon::Settings, 3, Action::OpenSettings),
+        ];
+        for (label, icon, index, action) in items {
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(width, theme::NAV_HEIGHT), egui::Sense::click());
+            let color = if active == index {
+                theme::PRIMARY
+            } else {
+                theme::ON_SURFACE_VARIANT
+            };
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.top() + 22.0),
+                egui::Vec2::splat(22.0),
+            );
+            icons::paint(ui.painter(), icon_rect, icon, color, 1.8);
+            ui.painter().text(
+                egui::pos2(rect.center().x, rect.top() + 45.0),
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(10.0),
+                color,
+            );
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            if response.clicked() {
+                actions.push(action);
+            }
+        }
+    });
 }
 
 pub fn texture_for<'a>(
@@ -177,27 +334,29 @@ pub fn texture_for<'a>(
 }
 
 pub fn back_button(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-    if ui.button("Back").clicked() {
+    if theme::icon_button(ui, icons::Icon::ChevronLeft, "Back", false).clicked() {
         actions.push(Action::NavigateBack);
     }
 }
 
 pub fn error_banner(ui: &mut egui::Ui, text: &str) {
-    egui::Frame::new()
-        .fill(egui::Color32::from_rgb(60, 24, 24))
-        .corner_radius(6.0)
-        .inner_margin(8.0)
-        .show(ui, |ui| {
-            ui.colored_label(egui::Color32::from_rgb(255, 180, 180), text);
-        });
+    theme::banner(
+        ui,
+        theme::BannerTone::Danger,
+        icons::Icon::Alert,
+        "Error",
+        text,
+        None,
+    );
 }
 
 pub fn info_banner(ui: &mut egui::Ui, text: &str) {
-    egui::Frame::new()
-        .fill(egui::Color32::from_rgb(24, 44, 40))
-        .corner_radius(6.0)
-        .inner_margin(8.0)
-        .show(ui, |ui| {
-            ui.colored_label(egui::Color32::from_rgb(170, 230, 210), text);
-        });
+    theme::banner(
+        ui,
+        theme::BannerTone::Info,
+        icons::Icon::Info,
+        "Note",
+        text,
+        None,
+    );
 }

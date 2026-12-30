@@ -290,7 +290,7 @@ impl AppInner {
                     })
                 });
                 let preview_key = if let Some(device) = &item.device {
-                    device_thumb_key(&device.local_id, 1024)
+                    device_thumb_key(&device.local_id, crate::model::VIEWER_PREVIEW_SIZE)
                 } else if let Some(server) = &item.server {
                     server
                         .thumbnail_file_id
@@ -464,17 +464,30 @@ impl App {
     pub fn tick(&self, _now: DateTime<Utc>, _frame: u64) -> Option<Duration> {
         let mut state = self.inner.state();
         let mut playing = false;
+        let mut repaint_now = false;
         let mut playhead_update = None;
         if let Some(viewer) = state.viewer.as_mut()
             && viewer.playing
         {
-            playing = true;
             if let Some(position) = self.inner.player.position_secs() {
                 viewer.position_secs = position;
             }
             if let Some(duration) = self.inner.player.duration_secs() {
                 viewer.duration_secs = Some(duration);
             }
+            if let Some(error) = self.inner.player.last_error() {
+                viewer.error = Some(error);
+                viewer.playing = false;
+                repaint_now = true;
+            } else if let Some(duration) = viewer.duration_secs
+                && duration > 0.0
+                && viewer.position_secs >= duration - 0.15
+            {
+                viewer.playing = false;
+                viewer.position_secs = 0.0;
+                repaint_now = true;
+            }
+            playing = viewer.playing;
             if let Some(item) = viewer.current() {
                 playhead_update = Some((item.key.clone(), viewer.position_secs));
             }
@@ -490,6 +503,8 @@ impl App {
             .unwrap_or(false);
         if playing || active_transfer {
             Some(Duration::from_millis(100))
+        } else if repaint_now {
+            Some(Duration::ZERO)
         } else {
             None
         }

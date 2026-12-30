@@ -43,6 +43,9 @@ pub enum ThumbState {
     Failed,
 }
 
+/// Longest side requested for the fullscreen viewer preview.
+pub const VIEWER_PREVIEW_SIZE: u32 = 2560;
+
 pub fn device_thumb_key(local_id: &str, size: u32) -> String {
     format!("dev:{local_id}:{size}")
 }

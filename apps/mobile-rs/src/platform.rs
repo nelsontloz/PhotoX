@@ -61,6 +61,44 @@ pub fn build_deps() -> crate::app::AppDeps {
     }
 }
 
+/// Sends the Android task to the background (the root-screen Back behavior).
+pub fn move_task_to_back() {
+    #[cfg(target_os = "android")]
+    {
+        if let Err(error) = photox_ffi::android::dispatch("moveTaskToBack", ["", "", "", ""]) {
+            log::warn!("moveTaskToBack: {error}");
+        }
+    }
+}
+
+/// Positions the native Android video surface over the viewer canvas, or
+/// hides it when `rect` is `None`. Physical pixels relative to the window.
+pub fn set_video_surface_rect(rect: Option<(i32, i32, i32, i32)>) {
+    #[cfg(target_os = "android")]
+    {
+        let result = match rect {
+            Some((x, y, width, height)) => {
+                let xs = x.to_string();
+                let ys = y.to_string();
+                let ws = width.to_string();
+                let hs = height.to_string();
+                photox_ffi::android::dispatch(
+                    "videoRect",
+                    [xs.as_str(), ys.as_str(), ws.as_str(), hs.as_str()],
+                )
+            }
+            None => photox_ffi::android::dispatch("videoHide", ["", "", "", ""]),
+        };
+        if let Err(error) = result {
+            log::warn!("video overlay: {error}");
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = rect;
+    }
+}
+
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn app_data_dir() -> std::path::PathBuf {
     #[cfg(target_os = "android")]

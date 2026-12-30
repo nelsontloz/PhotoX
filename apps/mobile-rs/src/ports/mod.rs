@@ -164,6 +164,9 @@ pub trait PlayerApi: Send + Sync {
     fn stop(&self) -> BoxFuture<'_, Result<(), String>>;
     fn position_secs(&self) -> Option<f64>;
     fn duration_secs(&self) -> Option<f64>;
+    fn last_error(&self) -> Option<String> {
+        None
+    }
 }
 
 pub trait Clock: Send + Sync {
