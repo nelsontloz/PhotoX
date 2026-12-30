@@ -77,72 +77,85 @@ pub fn login_screen(ui: &mut Ui, view: &AppView, state: &mut UiState, actions: &
             let field_width = (ui.available_width() - 32.0).clamp(220.0, 420.0);
             ui.horizontal(|ui| {
                 ui.add_space(((ui.available_width() - field_width) / 2.0).max(0.0));
-                egui::Frame::new()
-                    .fill(theme::SURFACE_LOW)
-                    .corner_radius(16.0)
-                    .inner_margin(egui::Margin::same(16))
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
-                    .show(ui, |ui| {
-                        ui.set_width(field_width - 32.0);
-                        ui.add_enabled_ui(!view.busy, |ui| {
-                            theme::section_label(ui, "Server address");
-                            let server_response = ui.add(
-                                egui::TextEdit::singleline(&mut state.login.server_url)
-                                    .hint_text("https://photos.example")
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if server_response.changed() {
-                                state.login.local_error = None;
-                            }
-                            if let Some(warning) = insecure_server_warning(&state.login.server_url)
-                            {
-                                ui.label(RichText::new(warning).size(11.0).color(theme::TERTIARY));
-                            }
-                            ui.add_space(8.0);
-                            theme::section_label(ui, "Email");
-                            let email_response = ui.add(
-                                egui::TextEdit::singleline(&mut state.login.email)
-                                    .hint_text("you@example.com")
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if email_response.changed() {
-                                state.login.local_error = None;
-                            }
-                            ui.add_space(8.0);
-                            theme::section_label(ui, "Password");
-                            let password_response = ui.add(
-                                egui::TextEdit::singleline(&mut state.login.password)
-                                    .password(true)
-                                    .hint_text("Password")
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if password_response.changed() {
-                                state.login.local_error = None;
-                            }
-                            ui.add_space(16.0);
-                            let label = if view.busy {
-                                "Signing in…"
-                            } else {
-                                "Sign in"
-                            };
-                            if theme::primary_button_full(ui, label).clicked() {
-                                let email = state.login.email.trim().to_string();
-                                let password = state.login.password.clone();
-                                let server = state.login.server_url.trim().to_string();
-                                let validation = validate_login(&server, &email, &password);
-                                if let Some(message) = validation {
-                                    state.login.local_error = Some(message.to_string());
-                                } else if let Some(normalized) = normalize_server_url(&server) {
-                                    state.login.local_error = None;
-                                    actions.push(Action::SignIn {
-                                        email,
-                                        password,
-                                        server_url: normalized,
-                                    });
-                                }
-                            }
-                        });
-                    });
+                ui.allocate_ui_with_layout(
+                    Vec2::new(field_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::Frame::new()
+                            .fill(theme::SURFACE_LOW)
+                            .corner_radius(16.0)
+                            .inner_margin(egui::Margin::same(16))
+                            .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                            .show(ui, |ui| {
+                                ui.set_width(field_width - 32.0);
+                                ui.add_enabled_ui(!view.busy, |ui| {
+                                    theme::section_label(ui, "Server address");
+                                    let server_response = ui.add(
+                                        egui::TextEdit::singleline(&mut state.login.server_url)
+                                            .hint_text("https://photos.example")
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                    if server_response.changed() {
+                                        state.login.local_error = None;
+                                    }
+                                    if let Some(warning) =
+                                        insecure_server_warning(&state.login.server_url)
+                                    {
+                                        ui.label(
+                                            RichText::new(warning)
+                                                .size(11.0)
+                                                .color(theme::TERTIARY),
+                                        );
+                                    }
+                                    ui.add_space(8.0);
+                                    theme::section_label(ui, "Email");
+                                    let email_response = ui.add(
+                                        egui::TextEdit::singleline(&mut state.login.email)
+                                            .hint_text("you@example.com")
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                    if email_response.changed() {
+                                        state.login.local_error = None;
+                                    }
+                                    ui.add_space(8.0);
+                                    theme::section_label(ui, "Password");
+                                    let password_response = ui.add(
+                                        egui::TextEdit::singleline(&mut state.login.password)
+                                            .password(true)
+                                            .hint_text("Password")
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                    if password_response.changed() {
+                                        state.login.local_error = None;
+                                    }
+                                    ui.add_space(16.0);
+                                    let label = if view.busy {
+                                        "Signing in…"
+                                    } else {
+                                        "Sign in"
+                                    };
+                                    if theme::primary_button_full(ui, label).clicked() {
+                                        let email = state.login.email.trim().to_string();
+                                        let password = state.login.password.clone();
+                                        let server = state.login.server_url.trim().to_string();
+                                        let validation = validate_login(&server, &email, &password);
+                                        if let Some(message) = validation {
+                                            state.login.local_error = Some(message.to_string());
+                                        } else if let Some(normalized) =
+                                            normalize_server_url(&server)
+                                        {
+                                            state.login.local_error = None;
+                                            actions.push(Action::SignIn {
+                                                email,
+                                                password,
+                                                server_url: normalized,
+                                            });
+                                        }
+                                    }
+                                });
+                            });
+                    },
+                );
             });
             ui.add_space(16.0);
             ui.vertical_centered(|ui| {
