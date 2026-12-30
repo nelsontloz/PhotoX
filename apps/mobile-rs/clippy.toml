@@ -1,0 +1,14 @@
+disallowed-macros = [
+  { path = "std::dbg", reason = "use log macros; dbg! is not shippable" },
+  { path = "std::println", reason = "use log macros; stdout is not a log on Android" },
+  { path = "std::todo", reason = "no unfinished placeholders in the mobile app" },
+  { path = "std::unimplemented", reason = "no unfinished placeholders in the mobile app" },
+]
+
+disallowed-methods = [
+  { path = "std::thread::sleep", reason = "use tokio::time::sleep in async code" },
+]
+
+disallowed-types = [
+  { path = "std::process::Command", reason = "the mobile app never spawns subprocesses" },
+]

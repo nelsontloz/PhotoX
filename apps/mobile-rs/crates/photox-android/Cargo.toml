@@ -1,0 +1,16 @@
+[package]
+name = "photox-android"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[lib]
+name = "photox_mobile_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+photox-mobile = { path = "../.." }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }

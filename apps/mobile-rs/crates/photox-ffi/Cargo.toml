@@ -1,0 +1,14 @@
+[package]
+name = "photox-ffi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[dependencies]
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+android_logger = "0.15"
+android-activity = { version = "0.6", features = ["native-activity"] }

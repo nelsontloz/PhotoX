@@ -1,0 +1,186 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::{
+    AlbumProgress, AppSettings, AssetCandidate, BackupStatus, LibraryItem, MediaFolder,
+    PhotoPermission, QueueStats, Route, ServerAlbum, ServerAsset, TransferProgress, UploadState,
+};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PlatformHints {
+    pub safe_top: f32,
+    pub safe_bottom: f32,
+    pub ime_bottom: f32,
+    pub has_back_button: bool,
+    pub supports_device_backup: bool,
+    pub supports_background: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SyncReport {
+    pub permission: PhotoPermission,
+    pub scanned: usize,
+    pub enqueued: usize,
+    pub uploaded: usize,
+    pub duplicates: usize,
+    pub linked: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub remaining: u32,
+    pub auth_required: bool,
+    pub paused: bool,
+    pub already_running: bool,
+    pub waiting_for_wifi: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ThumbState {
+    Loading,
+    Ready(Arc<[u8]>),
+    Failed,
+}
+
+pub fn device_thumb_key(local_id: &str, size: u32) -> String {
+    format!("dev:{local_id}:{size}")
+}
+
+pub fn server_thumb_key(file_id: &str) -> String {
+    format!("srv:{file_id}")
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LibraryView {
+    pub title: Option<String>,
+    pub folder_id: Option<String>,
+    pub items: Vec<LibraryItem>,
+    pub states: BTreeMap<String, UploadState>,
+    pub server_ids: BTreeMap<String, String>,
+    pub loading: bool,
+    pub loading_more: bool,
+    pub device_loaded: u64,
+    pub device_total: u64,
+    pub server_offset: u64,
+    pub server_total: u64,
+    pub server_available: bool,
+    pub server_error: Option<String>,
+    pub error: Option<String>,
+    pub selected: BTreeSet<String>,
+    pub scope_note: Option<String>,
+    pub has_more_device: bool,
+    pub has_more_server: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AlbumsView {
+    pub folders: Vec<MediaFolder>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub progress: BTreeMap<String, AlbumProgress>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FolderAlbumSheetView {
+    pub folder_id: String,
+    pub folder_name: String,
+    pub server_albums: Vec<ServerAlbum>,
+    pub server_albums_loaded: bool,
+    pub selected_album_id: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewerItem {
+    pub key: String,
+    pub title: String,
+    pub is_video: bool,
+    pub device: Option<AssetCandidate>,
+    pub server: Option<ServerAsset>,
+    pub preview_key: String,
+    pub backup_status: Option<BackupStatus>,
+    pub backup_error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewerView {
+    pub items: Vec<ViewerItem>,
+    pub index: usize,
+    pub playing: bool,
+    pub position_secs: f64,
+    pub duration_secs: Option<f64>,
+    pub error: Option<String>,
+}
+
+impl ViewerView {
+    pub fn current(&self) -> Option<&ViewerItem> {
+        self.items.get(self.index)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingScopeChange {
+    pub next: AppSettings,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppView {
+    pub route: Route,
+    pub signed_in: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub auth_required: bool,
+    pub syncing: bool,
+    pub discovering: bool,
+    pub permission: PhotoPermission,
+    pub settings: AppSettings,
+    pub stats: QueueStats,
+    pub last_report: Option<SyncReport>,
+    pub transfer: TransferProgress,
+    pub platform: PlatformHints,
+    pub default_server_url: String,
+    pub library: LibraryView,
+    pub albums: AlbumsView,
+    pub viewer: Option<ViewerView>,
+    pub folder_sheet: Option<FolderAlbumSheetView>,
+    pub server_albums: Vec<ServerAlbum>,
+    pub server_albums_loaded: bool,
+    pub thumbs: BTreeMap<String, ThumbState>,
+    pub previews: BTreeMap<String, ThumbState>,
+    pub pending_scope_change: Option<PendingScopeChange>,
+    pub playheads: BTreeMap<String, f64>,
+    pub server_url: String,
+}
+
+impl Default for AppView {
+    fn default() -> Self {
+        Self {
+            route: Route::Login,
+            signed_in: false,
+            busy: false,
+            error: None,
+            auth_required: false,
+            syncing: false,
+            discovering: false,
+            permission: PhotoPermission::NotDetermined,
+            settings: AppSettings::default(),
+            stats: QueueStats::default(),
+            last_report: None,
+            transfer: TransferProgress::default(),
+            platform: PlatformHints::default(),
+            default_server_url: photox_core::DEFAULT_API_BASE_URL.to_string(),
+            library: LibraryView::default(),
+            albums: AlbumsView::default(),
+            viewer: None,
+            folder_sheet: None,
+            server_albums: Vec::new(),
+            server_albums_loaded: false,
+            thumbs: BTreeMap::new(),
+            previews: BTreeMap::new(),
+            pending_scope_change: None,
+            playheads: BTreeMap::new(),
+            server_url: String::new(),
+        }
+    }
+}

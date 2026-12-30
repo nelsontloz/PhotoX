@@ -1,0 +1,65 @@
+[workspace]
+members = [".", "crates/photox-core", "crates/photox-ffi", "crates/photox-android"]
+resolver = "2"
+
+[package]
+name = "photox-mobile"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[features]
+testkit = []
+e2e = ["testkit"]
+
+[lib]
+name = "photox_mobile"
+path = "src/lib.rs"
+
+[[bin]]
+name = "photox-mobile"
+path = "src/main.rs"
+
+[[test]]
+name = "unit_flows"
+path = "tests/unit_flows.rs"
+required-features = ["testkit"]
+
+[[test]]
+name = "e2e_core"
+path = "tests/e2e_core.rs"
+required-features = ["e2e"]
+
+[dependencies]
+photox-core = { path = "crates/photox-core" }
+photox-ffi = { path = "crates/photox-ffi" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "multipart", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+url = "2"
+chrono = { version = "0.4", features = ["serde", "clock"] }
+log = "0.4"
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+jni = "0.21"
+
+# Host tests only (there is no desktop product target); winit needs a platform
+# backend feature to compile its shared code on Linux.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
