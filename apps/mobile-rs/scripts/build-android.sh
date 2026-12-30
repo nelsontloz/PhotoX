@@ -53,12 +53,19 @@ for abi in $ABIS; do
 done
 
 # 3. Link manifest + resources -> base APK
+RES_ARGS=()
+if [ -d android/res ]; then
+  "$BUILD_TOOLS/aapt2" compile --dir android/res -o "$OUT/res.zip" 2>"$OUT/aapt2-compile.log" ||
+    { cat "$OUT/aapt2-compile.log" >&2; exit 1; }
+  RES_ARGS=("$OUT/res.zip")
+fi
 "$BUILD_TOOLS/aapt2" link \
   -o "$OUT/base.apk" \
   --manifest android/AndroidManifest.xml \
   -I "$PLATFORM_JAR" \
   --min-sdk-version 29 \
   --target-sdk-version 35 \
+  "${RES_ARGS[@]}" \
   --java "$OUT/gen" 2>"$OUT/aapt2.log" ||
   { cat "$OUT/aapt2.log" >&2; exit 1; }
 

@@ -25,6 +25,7 @@ pub fn android_main_entry(app: android_activity::AndroidApp) {
         log::error!("could not initialize Android bridge: {error}");
         return;
     }
+    let _ = photox_ffi::android::dispatch("configureSystemBars", ["", "", "", ""]);
     #[cfg(feature = "e2e")]
     if let Some(dir) = photox_ffi::android::app_files_dir() {
         let dir = std::path::PathBuf::from(dir);

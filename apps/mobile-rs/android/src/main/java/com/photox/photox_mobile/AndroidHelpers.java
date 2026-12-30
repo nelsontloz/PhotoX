@@ -95,6 +95,9 @@ public final class AndroidHelpers {
                 case "setAwake":
                     setAwake(context, "1".equals(a1));
                     return "";
+                case "configureSystemBars":
+                    configureSystemBars(context);
+                    return "";
                 default:
                     throw new IllegalArgumentException("unknown request: " + request);
             }
@@ -510,6 +513,34 @@ public final class AndroidHelpers {
             return false;
         }
         return manager.isCharging();
+    }
+
+    private static void configureSystemBars(Context context) {
+        if (!(context instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> {
+            android.view.Window window = activity.getWindow();
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            window.getDecorView().setSystemUiVisibility(0);
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController controller = window.getInsetsController();
+                if (controller != null) {
+                    controller.show(android.view.WindowInsets.Type.systemBars());
+                    controller.setSystemBarsAppearance(
+                            0,
+                            android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                }
+            }
+            window.setStatusBarColor(android.graphics.Color.BLACK);
+            window.setNavigationBarColor(android.graphics.Color.BLACK);
+            if (Build.VERSION.SDK_INT >= 29) {
+                window.setNavigationBarContrastEnforced(true);
+                window.setStatusBarContrastEnforced(true);
+            }
+        });
     }
 
     private static void setAwake(Context context, boolean awake) {
