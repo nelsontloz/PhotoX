@@ -8,6 +8,7 @@ Personal photo/video hosting: one NestJS `core` API (the only public/business AP
 - `apps/worker-service/` (`@photox/worker-service`, internal: Nest HTTP on `WORKER_SERVICE_PORT`/3004 exposing just `GET /health`, 503 when Redis is down) — 10 BullMQ consumers, including the backup/restore transfer executor; no DB access: reads/writes go through core HTTP via `CoreClient` (the transfer items are claimed and settled on core's job-bound `/worker` routes), and media/transfer bytes go directly to `STORAGE_DIR`/S3
 - `apps/web/` (`@photox/web`, :5173) — Vite + React, talks to core same-origin via `/api` (a `/worker` proxy exists for e2e; browsers never call it)
 - `apps/mobile/` — Flutter (iOS + Android) backup client for the device camera roll, talking to core's HTTP API directly with Bearer JWTs. **Not** a pnpm workspace package (it has no `package.json`): Turbo, `pnpm build`/`verify` and Jenkins deliberately never see it, because it needs Flutter 3.47 + the Android SDK and `flutter build ios` only runs on macOS. Build and gate it with `pnpm mobile:*`.
+- `apps/mobile-rs/` — Rust/egui rewrite of the mobile client (Android + iOS only; `eframe`/`egui` 0.38, tokio, reqwest/rustls, hand-built Android APK without Gradle, single-writer JSON store). Android is buildable/runnable (`pnpm mobile:rust:android`); host unit + API-level e2e scenarios are under `pnpm mobile:rust:verify`/`mobile:rust:e2e`, and the same 15 scenarios run inside the app on an Android AVD/device via `pnpm mobile:rust:e2e:android`. The iOS native bridge (PhotoKit/Keychain/AVPlayer/Xcode packaging) and Media3/AVPlayer playback are still acknowledged gaps in `apps/mobile-rs/README.md`; Flutter stays in place until cutover.
 - `apps/core/src/database/` — TypeORM entities + core-only `DatabaseModule` + migrations
 - `apps/core/src/uploads/` — resumable chunked sessions (`api/v1/uploads`) + the advisory-locked 15-min sweeper
 - `packages/shared-config/` — zod `loadEnv()`/`loadAuthEnv()`/`loadRootEnvFile()`, `LocalStorageService`, backup-path helpers; `packages/shared-types/` — wire interfaces, `JwtPayload`, embedding constants (`FACE_EMBEDDING_DIM` 512, `SEARCH_EMBEDDING_DIM` 768, `SEARCH_EMBEDDING_MODEL` `siglip2-b16-224`)
@@ -25,6 +26,10 @@ curl localhost:3000/health                  # core (host dev); compose publishes
 pnpm mobile:verify                          # flutter analyze && flutter test && build_runner --only-check (apps/mobile)
 pnpm mobile:build                           # flutter build apk --release (apps/mobile; iOS needs Xcode)
 pnpm mobile:e2e                             # opt-in on-device e2e: compose stack + Android AVD (e2e/mobile/run.sh)
+pnpm mobile:rust:verify                     # Rust mobile fmt/clippy/unit/arch + 15 core e2e scenarios
+pnpm mobile:rust:e2e                        # Rust mobile e2e only (boots compose stack, API-level)
+pnpm mobile:rust:e2e:android                # Rust mobile e2e inside an Android AVD/device (15 scenarios)
+pnpm mobile:rust:android                    # hand-built Android debug APK (no Gradle)
 ```
 
 Node 24 (`.nvmrc`), pnpm 9.15.0 (`packageManager`). After pulling: `pnpm install` (root `postinstall` downloads all 3 worker models unless `FACE_MODEL_SKIP=1`), diff `.env` against `.env.example` for new required keys, start compose, then `pnpm dev`.
