@@ -189,7 +189,7 @@ public final class AndroidHelpers {
         int nameCol = cursor.getColumnIndexOrThrow("_display_name");
         int mimeCol = cursor.getColumnIndexOrThrow("mime_type");
         int sizeCol = cursor.getColumnIndexOrThrow("_size");
-        int takenCol = cursor.getColumnIndexOrThrow("date_taken");
+        int takenCol = cursor.getColumnIndexOrThrow("datetaken");
         int modifiedCol = cursor.getColumnIndexOrThrow("date_modified");
         int bucketCol = cursor.getColumnIndexOrThrow("bucket_id");
         JSONObject object = new JSONObject();
@@ -219,7 +219,7 @@ public final class AndroidHelpers {
             "_display_name",
             "mime_type",
             "_size",
-            "date_taken",
+            "datetaken",
             "date_modified",
             "bucket_id",
             "bucket_display_name",
@@ -300,7 +300,7 @@ public final class AndroidHelpers {
                 projection(),
                 selection,
                 args,
-                "COALESCE(date_taken, date_modified) DESC, _id DESC")) {
+                "COALESCE(datetaken, date_modified) DESC, _id DESC")) {
             if (cursor == null) {
                 return "[]";
             }

@@ -47,7 +47,8 @@ cd apps/mobile-rs
 cargo test --features testkit          # 22+ unit tests + 14 pipeline/app flow tests
 ./scripts/check-architecture.sh
 ./scripts/verify.sh                    # fmt + clippy -D warnings + tests + arch + e2e
-./scripts/e2e.sh                       # boot compose stack + 15 core e2e scenarios
+./scripts/e2e.sh                       # boot compose stack + 15 core e2e scenarios (host)
+./scripts/e2e-android.sh               # same 15 scenarios inside an Android AVD/device
 ./scripts/build-android.sh             # hand-built debug APK (arm64-v8a + x86_64)
 ```
 
@@ -56,6 +57,13 @@ suite 1:1 against real core (auth flow/protocol, upload paths/dedup/resume/
 token, merged library, six folder→album cases). No scenario is skipped or
 ignored; `PHOTOX_E2E_API_URL` is required by the test binary and the script
 boots the compose stack when it is unset.
+
+`scripts/e2e-android.sh` builds the `e2e`-feature APK, boots a compose stack,
+seeds MediaStore fixtures (`DCIM/Camera` + `DCIM/E2EAlbum`), sets up
+`adb reverse`, and runs all 15 scenarios inside the app on the Android
+emulator (verified 15/15 on an Android 15 x86_64 AVD). Results are exchanged
+via `files/e2e-request.json` / `files/e2e-result.json`; `MOBILE_E2E_AVD`
+defaults to `photox` (override, e.g. `MOBILE_E2E_AVD=yttv-mobile-35`).
 
 ## Android build (no Gradle)
 
@@ -68,8 +76,10 @@ boots the compose stack when it is unset.
    debug key at `build/debug.keystore`.
 
 Verified on an Android 15 x86_64 emulator: package installs, NativeActivity
-starts, the Rust eframe/glow surface renders, and the Java helper bridge loads
-through the app class loader. Min SDK 29.
+starts, the Rust eframe/glow surface renders, the Java helper bridge loads
+through the app class loader, and all 15 e2e scenarios pass via
+`scripts/e2e-android.sh`. Min SDK 29. Set `ANDROID_E2E=1` to build the
+`e2e`-feature APK used by the runner.
 
 ## Known gaps (this pass)
 
@@ -87,6 +97,6 @@ through the app class loader. Min SDK 29.
   limited soft-keyboard support; the login screen works with pre-granted
   permissions and hardware/emulator text input, but production IME support
   needs a custom Activity/InputConnection or the game-activity backend.
-- **Cutover**: `apps/mobile` (Flutter) is kept in place until the iOS bridge,
-  playback and on-device e2e parity are complete; this crate is built in
-  parallel under `apps/mobile-rs`.
+- **Cutover**: `apps/mobile` (Flutter) is kept in place until the iOS bridge
+  and playback are complete; this crate is built in parallel under
+  `apps/mobile-rs`. Android API+on-device e2e parity is green.

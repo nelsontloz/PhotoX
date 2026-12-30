@@ -41,10 +41,12 @@ for abi in $ABIS; do
   esac
   [ -x "$clang" ] || { echo "clang not found: $clang" >&2; exit 1; }
   env_key="$(echo "$target" | tr '-' '_')"
+  FEATURES=()
+  if [ "${ANDROID_E2E:-0}" = "1" ]; then FEATURES=(--features e2e); fi
   env "CC_${env_key}=$clang" \
       "AR_${env_key}=$TOOLCHAIN/llvm-ar" \
       "CARGO_TARGET_$(echo "$target" | tr '[:lower:]' '[:upper:]' | tr '-' '_')_LINKER=$clang" \
-      cargo build --release --target "$target" -p photox-android
+      cargo build --release --target "$target" -p photox-android "${FEATURES[@]}"
   mkdir -p "$OUT/apk-root/lib/$abi"
   cp "$ROOT/target/$target/release/libphotox_mobile_native.so" \
      "$OUT/apk-root/lib/$abi/libphotox_mobile_native.so"

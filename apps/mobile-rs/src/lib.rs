@@ -7,6 +7,8 @@
 //! implements them, and `photox-core` holds the wire protocol.
 
 pub mod app;
+#[cfg(all(feature = "e2e", any(target_os = "android", target_os = "ios")))]
+pub mod e2e;
 pub mod infra;
 pub mod launch;
 pub mod model;

@@ -25,6 +25,14 @@ pub fn android_main_entry(app: android_activity::AndroidApp) {
         log::error!("could not initialize Android bridge: {error}");
         return;
     }
+    #[cfg(feature = "e2e")]
+    if let Some(dir) = photox_ffi::android::app_files_dir() {
+        let dir = std::path::PathBuf::from(dir);
+        if dir.join("e2e-request.json").exists() {
+            crate::e2e::run_request_file(&dir);
+            return;
+        }
+    }
     let deps = crate::platform::build_deps();
     let mut options = default_options();
     options.android_app = Some(app);

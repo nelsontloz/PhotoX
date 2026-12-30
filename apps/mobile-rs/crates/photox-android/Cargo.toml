@@ -9,6 +9,9 @@ publish = false
 name = "photox_mobile_native"
 crate-type = ["cdylib"]
 
+[features]
+e2e = ["photox-mobile/e2e"]
+
 [dependencies]
 photox-mobile = { path = "../.." }
 
