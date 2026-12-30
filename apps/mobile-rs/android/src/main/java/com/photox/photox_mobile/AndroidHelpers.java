@@ -98,6 +98,8 @@ public final class AndroidHelpers {
                 case "configureSystemBars":
                     configureSystemBars(context);
                     return "";
+                case "insets":
+                    return insets(context);
                 default:
                     throw new IllegalArgumentException("unknown request: " + request);
             }
@@ -513,6 +515,40 @@ public final class AndroidHelpers {
             return false;
         }
         return manager.isCharging();
+    }
+
+    private static String insets(Context context) {
+        if (!(context instanceof Activity)) {
+            return "0,0,0,0";
+        }
+        Activity activity = (Activity) context;
+        final String[] result = { "0,0,0,0" };
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        activity.runOnUiThread(() -> {
+            try {
+                android.view.WindowInsets insets =
+                        activity.getWindow().getDecorView().getRootWindowInsets();
+                if (insets != null) {
+                    android.graphics.Insets bars = insets.getInsets(
+                            android.view.WindowInsets.Type.statusBars()
+                                    | android.view.WindowInsets.Type.navigationBars());
+                    float density = activity.getResources().getDisplayMetrics().density;
+                    result[0] = Math.round(bars.top / density)
+                            + "," + Math.round(bars.bottom / density)
+                            + "," + Math.round(bars.left / density)
+                            + "," + Math.round(bars.right / density);
+                }
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(1, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        return result[0];
     }
 
     private static void configureSystemBars(Context context) {

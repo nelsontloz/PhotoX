@@ -10,6 +10,8 @@ use crate::{
 pub struct PlatformHints {
     pub safe_top: f32,
     pub safe_bottom: f32,
+    pub safe_left: f32,
+    pub safe_right: f32,
     pub ime_bottom: f32,
     pub has_back_button: bool,
     pub supports_device_backup: bool,

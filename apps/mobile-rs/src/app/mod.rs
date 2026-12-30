@@ -84,6 +84,7 @@ pub(crate) struct AppState {
     pub pending_scope_change: Option<crate::model::PendingScopeChange>,
     pub playheads: BTreeMap<String, f64>,
     pub folder_sheet_busy: bool,
+    pub platform: PlatformHints,
 }
 
 impl Default for AppState {
@@ -110,6 +111,7 @@ impl Default for AppState {
             pending_scope_change: None,
             playheads: BTreeMap::new(),
             folder_sheet_busy: false,
+            platform: PlatformHints::default(),
         }
     }
 }
@@ -125,7 +127,6 @@ pub(crate) struct AppInner {
     pub player: Arc<dyn PlayerApi>,
     pub clock: Arc<dyn Clock>,
     pub spool_dir: PathBuf,
-    pub platform: PlatformHints,
     pub rt: Handle,
     pub state: Mutex<AppState>,
     pub scope: Arc<RequestScope>,
@@ -342,6 +343,10 @@ impl App {
             deps.token_store.clone(),
             deps.clock.clone(),
         ));
+        let initial_state = AppState {
+            platform: deps.platform,
+            ..Default::default()
+        };
         let inner = Arc::new(AppInner {
             store: deps.store,
             api: deps.api,
@@ -353,9 +358,8 @@ impl App {
             player: deps.player,
             clock: deps.clock,
             spool_dir: deps.spool_dir,
-            platform: deps.platform,
             rt,
-            state: Mutex::new(AppState::default()),
+            state: Mutex::new(initial_state),
             scope: Arc::new(RequestScope::new()),
             transfer: Arc::new(Mutex::new(TransferProgress::default())),
             waker: RwLock::new(None),
@@ -364,6 +368,12 @@ impl App {
             account_generation: AtomicU64::new(0),
         });
         Self { inner }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_platform_hints(&self, hints: PlatformHints) {
+        self.inner.state().platform = hints;
+        self.inner.wake();
     }
 
     pub fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
@@ -433,7 +443,7 @@ impl App {
             stats,
             last_report: state.last_report.clone(),
             transfer,
-            platform: self.inner.platform,
+            platform: state.platform,
             default_server_url: photox_core::DEFAULT_API_BASE_URL.to_string(),
             library,
             albums: state.albums.clone(),

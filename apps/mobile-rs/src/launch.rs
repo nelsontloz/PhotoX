@@ -63,8 +63,39 @@ fn run_ui(deps: crate::app::AppDeps, options: eframe::NativeOptions) {
         }
     };
     let handle = rt.handle().clone();
-    let app = Arc::new(crate::app::App::new(deps, handle));
+    let app = Arc::new(crate::app::App::new(deps, handle.clone()));
     app.spawn_bootstrap();
+    #[cfg(target_os = "android")]
+    {
+        let app_for_insets = app.clone();
+        handle.spawn(async move {
+            let mut last = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let Some((top, bottom, left, right)) =
+                    tokio::task::spawn_blocking(photox_ffi::android::insets)
+                        .await
+                        .ok()
+                        .flatten()
+                else {
+                    continue;
+                };
+                if (top, bottom, left, right) == last
+                    || (top == 0.0 && bottom == 0.0 && left == 0.0 && right == 0.0)
+                {
+                    continue;
+                }
+                last = (top, bottom, left, right);
+                log::info!("Android insets updated (dp): top={top} bottom={bottom} left={left} right={right}");
+                let mut hints = app_for_insets.view().platform;
+                hints.safe_top = top;
+                hints.safe_bottom = bottom;
+                hints.safe_left = left;
+                hints.safe_right = right;
+                app_for_insets.set_platform_hints(hints);
+            }
+        });
+    }
     let app_for_shell = app.clone();
     let result = eframe::run_native(
         "PhotoX",

@@ -58,6 +58,20 @@ pub fn app_files_dir() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// System bar insets in density-independent points: (top, bottom, left, right).
+pub fn insets() -> Option<(f32, f32, f32, f32)> {
+    let raw = dispatch("insets", ["", "", "", ""]).ok()?;
+    let parts: Vec<f32> = raw
+        .split(',')
+        .filter_map(|part| part.trim().parse::<f32>().ok())
+        .collect();
+    if parts.len() == 4 {
+        Some((parts[0], parts[1], parts[2], parts[3]))
+    } else {
+        None
+    }
+}
+
 pub fn secure_read() -> Result<Option<String>, String> {
     let raw = dispatch("secureRead", ["", "", "", ""])?;
     if raw.is_empty() {

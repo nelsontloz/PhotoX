@@ -27,6 +27,15 @@ pub fn build_deps() -> crate::app::AppDeps {
     let scheduler: Arc<dyn BackgroundScheduler> = crate::infra::platform_net::platform_scheduler();
     let player: Arc<dyn PlayerApi> = crate::infra::platform_player::platform_player();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    #[cfg(target_os = "android")]
+    let (safe_top, safe_bottom, safe_left, safe_right) =
+        photox_ffi::android::insets().unwrap_or((0.0, 0.0, 0.0, 0.0));
+    #[cfg(target_os = "android")]
+    log::info!(
+        "Android system insets (dp): top={safe_top} bottom={safe_bottom} left={safe_left} right={safe_right}"
+    );
+    #[cfg(not(target_os = "android"))]
+    let (safe_top, safe_bottom, safe_left, safe_right) = (0.0, 0.0, 0.0, 0.0);
 
     AppDeps {
         store,
@@ -40,8 +49,10 @@ pub fn build_deps() -> crate::app::AppDeps {
         clock,
         spool_dir: data_dir.join("upload-spool"),
         platform: PlatformHints {
-            safe_top: 0.0,
-            safe_bottom: 0.0,
+            safe_top,
+            safe_bottom,
+            safe_left,
+            safe_right,
             ime_bottom: 0.0,
             has_back_button: cfg!(target_os = "android"),
             supports_device_backup: true,

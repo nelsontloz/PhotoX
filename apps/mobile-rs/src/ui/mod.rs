@@ -83,44 +83,63 @@ pub fn render(ui: &mut egui::Ui, view: &AppView, state: &mut UiState) -> Vec<Act
     }
     state.login_was_signed_in = view.signed_in;
 
-    if let Some(viewer) = &view.viewer {
-        viewer::viewer_screen(ui, view, viewer, state, &mut actions);
-        return actions;
-    }
-
-    egui::CentralPanel::default().show(ui, |ui| match &view.route {
-        Route::Login => screens::login_screen(ui, view, state, &mut actions),
-        Route::Shell(tab) => {
-            let tab = *tab;
-            egui::Panel::bottom("photox-nav").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (label, value) in [
-                        ("Library", crate::model::Tab::Library),
-                        ("Albums", crate::model::Tab::Albums),
-                        ("Backup", crate::model::Tab::Backup),
-                    ] {
-                        if ui.selectable_label(tab == value, label).clicked() {
-                            actions.push(Action::OpenTab(value));
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, egui::Color32::from_rgb(16, 20, 20));
+    let safe = view.platform;
+    let margin = egui::Margin {
+        left: safe.safe_left.round().clamp(0.0, 127.0) as i8,
+        right: safe.safe_right.round().clamp(0.0, 127.0) as i8,
+        top: safe.safe_top.round().clamp(0.0, 127.0) as i8,
+        bottom: (safe.safe_bottom.max(safe.ime_bottom))
+            .round()
+            .clamp(0.0, 127.0) as i8,
+    };
+    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+        if let Some(viewer) = &view.viewer {
+            viewer::viewer_screen(ui, view, viewer, state, &mut actions);
+            return;
+        }
+        egui::CentralPanel::default().show(ui, |ui| match &view.route {
+            Route::Login => screens::login_screen(ui, view, state, &mut actions),
+            Route::Shell(tab) => {
+                let tab = *tab;
+                egui::Panel::bottom("photox-nav").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (label, value) in [
+                            ("Library", crate::model::Tab::Library),
+                            ("Albums", crate::model::Tab::Albums),
+                            ("Backup", crate::model::Tab::Backup),
+                        ] {
+                            if ui.selectable_label(tab == value, label).clicked() {
+                                actions.push(Action::OpenTab(value));
+                            }
                         }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Settings").clicked() {
-                            actions.push(Action::OpenSettings);
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Settings").clicked() {
+                                actions.push(Action::OpenSettings);
+                            }
+                        });
                     });
                 });
-            });
-            egui::CentralPanel::default().show(ui, |ui| match tab {
-                crate::model::Tab::Library => {
-                    library::library_screen(ui, view, state, &mut actions)
-                }
-                crate::model::Tab::Albums => screens::albums_screen(ui, view, state, &mut actions),
-                crate::model::Tab::Backup => screens::backup_screen(ui, view, state, &mut actions),
-            });
-        }
-        Route::AlbumDetail { .. } => library::library_screen(ui, view, state, &mut actions),
-        Route::Settings => screens::settings_screen(ui, view, state, &mut actions),
+                egui::CentralPanel::default().show(ui, |ui| match tab {
+                    crate::model::Tab::Library => {
+                        library::library_screen(ui, view, state, &mut actions)
+                    }
+                    crate::model::Tab::Albums => {
+                        screens::albums_screen(ui, view, state, &mut actions)
+                    }
+                    crate::model::Tab::Backup => {
+                        screens::backup_screen(ui, view, state, &mut actions)
+                    }
+                });
+            }
+            Route::AlbumDetail { .. } => library::library_screen(ui, view, state, &mut actions),
+            Route::Settings => screens::settings_screen(ui, view, state, &mut actions),
+        });
     });
+    if view.viewer.is_some() {
+        return actions;
+    }
 
     if view.folder_sheet.is_some() {
         screens::folder_album_sheet(ui, view, state, &mut actions);
